@@ -1,0 +1,24 @@
+:root {
+  --bg: #0f1218; --panel: #171c25; --panel2: #1d2430; --line: #2a3342; --text: #dde3ee; --muted: #8b97ab;
+  --accent: #6aa8ff; --warn: #f0b429; --bad: #ef5b5b; --good: #4cc38a;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+a { color: var(--accent); text-decoration: none; } a:hover { text-decoration: underline; }
+h1 { font-size: 18px; margin: 0 0 14px; } h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 10px; }
+.mono { font-family: var(--mono); font-size: 12.5px; }
+.muted { color: var(--muted); }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; }
+.grid { display: grid; gap: 14px; } .cols2 { grid-template-columns: 1fr 1fr; } .kpis { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+@media (max-width: 900px) { .cols2 { grid-template-columns: 1fr; } }
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+th { color: var(--muted); font-weight: 500; font-size: 12px; } td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+td.wrap { white-space: normal; word-break: break-all; }
+tbody tr:hover { background: var(--panel2); }
+input, select, button { background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 5px 9px; font: inherit; }
+button { cursor: pointer; } button:hover:not(:disabled) { border-color: var(--accent); } button:disabled { opacity: .45; cursor: default; }
+.bar { height: 6px; background: var(--panel2); border-radius: 3px; overflow: hidden; min-width: 60px; } .bar > i { display: block; height: 100%; background: var(--accent); }
+.err { color: var(--bad); } .empty { color: var(--muted); padding: 24px 0; text-align: center; }
+.toolbar { display: flex; gap: 10px; align-items: center; margin-bottom: 12px; flex-wrap: wrap; }

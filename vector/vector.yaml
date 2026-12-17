@@ -1,0 +1,111 @@
+# Ingest pipeline. Input: self-contained JSON datagrams from php-profiler
+# (docs/PROTOCOL.md). Output: ClickHouse (storage) and the API (live feed).
+
+api:
+  enabled: true
+  address: 0.0.0.0:8686
+
+sources:
+  php_udp:
+    type: socket
+    mode: udp
+    address: 0.0.0.0:9000
+    max_length: 65507
+    receive_buffer_bytes: 4194304
+    decoding:
+      codec: json
+    # Keep the sender's address out of the payload's own `host` / `port` fields.
+    host_key: peer_addr
+    port_key: peer_port
+
+transforms:
+  normalize:
+    type: remap
+    inputs: [php_udp]
+    source: |
+      if !is_object(.) || .v != 1 || !is_string(.type) {
+        abort
+      }
+      .app = string(.app) ?? "unknown"
+      .host = string(.host) ?? "unknown"
+      # Producers that send ts_ms=0 (tests, tools) get the arrival time.
+      ts_ms = int(.ts_ms) ?? 0
+      .ts = if ts_ms > 0 { from_unix_timestamp(ts_ms, unit: "milliseconds") ?? now() } else { now() }
+      .rid = join([.host, to_string(.pid) ?? "0", to_string(.req) ?? "0", to_string(ts_ms)], separator: ":") ?? ""
+
+  route_type:
+    type: route
+    inputs: [normalize]
+    route:
+      stacks: '.type == "stacks"'
+      request: '.type == "request"'
+
+  explode_stacks:
+    type: remap
+    inputs: [route_type.stacks]
+    source: |
+      base = {
+        "ts": .ts, "app": .app, "host": .host, "pid": .pid, "req": .req,
+        "rid": .rid, "dgram": uuid_v4()
+      }
+      out = []
+      for_each(array(.samples) ?? []) -> |_i, s| {
+        row = array(s) ?? []
+        if length(row) == 2 {
+          out = push(out, merge(base, {"stack": to_string(row[0]) ?? "", "self_ns": int(row[1]) ?? 0}))
+        }
+      }
+      . = out
+
+  shape_requests:
+    type: remap
+    inputs: [route_type.request]
+    source: |
+      . = {
+        "ts": .ts, "app": .app, "host": .host, "pid": .pid, "req": .req,
+        "rid": .rid, "wall_ns": int(.wall_ns) ?? 0, "datagrams": int(.datagrams) ?? 0
+      }
+
+sinks:
+  clickhouse_stacks:
+    type: clickhouse
+    inputs: [explode_stacks]
+    endpoint: http://clickhouse:8123
+    database: portal
+    table: stack_samples
+    auth: { strategy: basic, user: portal, password: "${CLICKHOUSE_PASSWORD}" }
+    skip_unknown_fields: true
+    date_time_best_effort: true
+    encoding: { timestamp_format: rfc3339 }
+    batch: { max_events: 5000, timeout_secs: 1 }
+
+  clickhouse_requests:
+    type: clickhouse
+    inputs: [shape_requests]
+    endpoint: http://clickhouse:8123
+    database: portal
+    table: requests
+    auth: { strategy: basic, user: portal, password: "${CLICKHOUSE_PASSWORD}" }
+    skip_unknown_fields: true
+    date_time_best_effort: true
+    encoding: { timestamp_format: rfc3339 }
+    batch: { max_events: 1000, timeout_secs: 1 }
+
+  # Message types this version does not know are dropped on purpose (forward compatibility).
+  ignore_unknown:
+    type: blackhole
+    inputs: [route_type._unmatched]
+    print_interval_secs: 0
+
+  api_live:
+    type: http
+    inputs: [shape_requests]
+    uri: http://api:3000/internal/events
+    method: post
+    encoding: { codec: json, timestamp_format: rfc3339 }
+    framing: { method: newline_delimited }
+    request:
+      headers:
+        Content-Type: application/x-ndjson
+        X-Ingest-Token: "${INGEST_TOKEN}"
+    batch: { max_events: 200, timeout_secs: 0.25 }

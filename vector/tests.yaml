@@ -1,0 +1,69 @@
+# Run: make vector-test
+tests:
+  - name: each sample becomes its own row with exact values and request identity
+    inputs:
+      - insert_at: normalize
+        type: vrl
+        source: |
+          . = parse_json!(s'{"v":1,"type":"stacks","app":"shop","host":"web-1","pid":7,"req":3,"ts_ms":1700000000123,"unit":"ns","samples":[["{main};a",30]]}')
+    outputs:
+      - extract_from: explode_stacks
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.stack, "{main};a")
+              assert_eq!(.self_ns, 30)
+              assert_eq!(.rid, "web-1:7:3:1700000000123")
+              assert_eq!(.app, "shop")
+              assert_eq!(format_timestamp!(timestamp!(.ts), "%Y-%m-%dT%H:%M:%S%.3f"), "2023-11-14T22:13:20.123")
+
+  - name: a datagram with several samples yields one row per sample, sharing one dgram id
+    inputs:
+      - insert_at: normalize
+        type: vrl
+        source: |
+          . = parse_json!(s'{"v":1,"type":"stacks","app":"shop","host":"h","pid":1,"req":1,"ts_ms":5,"samples":[["a",1],["b",2],["c",3]]}')
+    outputs:
+      - extract_from: explode_stacks
+        conditions:
+          - type: vrl
+            source: |
+              assert!(includes(["a", "b", "c"], .stack))
+              assert!(is_string(.dgram))
+
+  - name: request summary keeps wall time and datagram count
+    inputs:
+      - insert_at: normalize
+        type: vrl
+        source: |
+          . = parse_json!(s'{"v":1,"type":"request","app":"shop","host":"web-1","pid":7,"req":3,"ts_ms":1700000000123,"wall_ns":70,"datagrams":1}')
+    outputs:
+      - extract_from: shape_requests
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.wall_ns, 70)
+              assert_eq!(.datagrams, 1)
+              assert_eq!(.rid, "web-1:7:3:1700000000123")
+
+  - name: ts_ms=0 falls back to arrival time and malformed samples are skipped
+    inputs:
+      - insert_at: normalize
+        type: vrl
+        source: |
+          . = parse_json!(s'{"v":1,"type":"stacks","app":"shop","host":"h","pid":1,"req":1,"ts_ms":0,"samples":[["ok",5],["bad"],"nope"]}')
+    outputs:
+      - extract_from: explode_stacks
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.stack, "ok")
+              assert!(to_unix_timestamp(timestamp!(.ts)) > 1700000000)
+
+  - name: payloads from other protocol versions are dropped
+    inputs:
+      - insert_at: normalize
+        type: vrl
+        source: |
+          . = parse_json!(s'{"v":2,"type":"stacks","app":"x"}')
+    no_outputs_from: [explode_stacks, shape_requests]

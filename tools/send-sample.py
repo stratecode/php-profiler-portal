@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""Send synthetic php-profiler datagrams (docs/PROTOCOL.md) to the portal's Vector.
+
+  python3 tools/send-sample.py                       # 200 mixed requests, 3 apps
+  python3 tools/send-sample.py --count 5000 --rate 500
+  python3 tools/send-sample.py --fixture             # deterministic data used by e2e/
+"""
+import argparse, json, random, socket, sys, time
+
+MAX = 1400  # same budget as the extension (PHP_PROFILER_UDP_MAX)
+
+def esc(s):
+    return json.dumps(s)[1:-1]
+
+def pack(meta, folded, ts_ms):
+    """Mirror of src/udp.rs `pack`: self-contained datagrams, at most MAX bytes."""
+    head = '{"v":1,"type":"stacks","app":"%s","host":"%s","pid":%d,"req":%d,"ts_ms":%d,"unit":"ns","samples":[' % (
+        esc(meta["app"]), esc(meta["host"]), meta["pid"], meta["req"], ts_ms)
+    tail = "]}"
+    out, cur, first = [], head, True
+    for stack, ns in folded:
+        item = '["%s",%d]' % (esc(stack), ns)
+        if not first and len(cur) + len(item) + 1 + len(tail) > MAX:
+            out.append(cur + tail); cur, first = head, True
+        if not first:
+            cur += ","
+        cur += item; first = False
+    if not first:
+        out.append(cur + tail)
+    return out
+
+def request_msg(meta, ts_ms, wall_ns, n_datagrams):
+    return '{"v":1,"type":"request","app":"%s","host":"%s","pid":%d,"req":%d,"ts_ms":%d,"wall_ns":%d,"datagrams":%d}' % (
+        esc(meta["app"]), esc(meta["host"]), meta["pid"], meta["req"], ts_ms, wall_ns, n_datagrams)
+
+def send_request(sock, target, meta, folded, ts_ms=None, drop=0):
+    """Sends one request. `drop` withholds that many stack datagrams (simulates UDP loss)."""
+    ts_ms = ts_ms or int(time.time() * 1000)
+    payloads = pack(meta, folded, ts_ms)
+    wall = sum(ns for _, ns in folded)
+    msgs = payloads[: len(payloads) - drop] + [request_msg(meta, ts_ms, wall, len(payloads))]
+    for m in msgs:
+        sock.sendto(m.encode(), target)
+    return wall, len(payloads)
+
+def synth(rng, kind):
+    """A plausible request: controller -> service -> repository/PDO, with jitter."""
+    ctrl = ["App\\Http\\OrderController::show", "App\\Http\\CartController::add", "App\\Http\\SearchController::index"][kind % 3]
+    j = lambda base: max(1000, int(rng.gauss(base, base * 0.25)))
+    stacks = [
+        ("{main}", j(150_000)),
+        ("{main};Kernel::handle", j(300_000)),
+        ("{main};Kernel::handle;Router::dispatch", j(200_000)),
+        (f"{{main}};Kernel::handle;Router::dispatch;{ctrl}", j(400_000)),
+        (f"{{main}};Kernel::handle;Router::dispatch;{ctrl};Service::load", j(900_000)),
+        (f"{{main}};Kernel::handle;Router::dispatch;{ctrl};Service::load;PDO::prepare", j(250_000)),
+        (f"{{main}};Kernel::handle;Router::dispatch;{ctrl};Service::load;PDOStatement::execute", j(4_000_000 if kind % 3 == 2 else 1_500_000)),
+        (f"{{main}};Kernel::handle;Router::dispatch;{ctrl};View::render", j(1_200_000)),
+        (f"{{main}};Kernel::handle;Router::dispatch;{ctrl};View::render;json_encode", j(600_000)),
+    ]
+    if rng.random() < 0.05:  # occasional N+1
+        for i in range(60):
+            stacks.append((f"{{main}};Kernel::handle;Router::dispatch;{ctrl};Service::load;PDOStatement::execute", j(300_000)))
+    # a lot of distinct paths now and then, to exercise multi-datagram requests
+    if rng.random() < 0.15:
+        for i in range(40):
+            stacks.append((f"{{main}};Kernel::handle;Router::dispatch;{ctrl};Plugin::hook{i};Plugin::run{i % 7}", j(50_000)))
+    merged = {}
+    for s, ns in stacks:
+        merged[s] = merged.get(s, 0) + ns
+    return list(merged.items())
+
+# Deterministic data for e2e/: totals are asserted exactly.
+FIXTURE_APP = "e2e-app"
+def fixture():
+    base = [("{main}", 40), ("{main};a", 30), ("{main};a;b", 20), ("{main};b", 10)]
+    reqs = [{"req": i, "scale": 1000 * (i + 1)} for i in range(3)]
+    return [(r["req"], [(s, ns * r["scale"]) for s, ns in base]) for r in reqs]
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--target", default="127.0.0.1:9000")
+    ap.add_argument("--count", type=int, default=200)
+    ap.add_argument("--rate", type=float, default=50, help="requests/s, 0 = as fast as possible")
+    ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--fixture", action="store_true")
+    ap.add_argument("--suffix", default="", help="with --fixture: appended to the app name (isolates runs)")
+    ap.add_argument("--drop-fixture", action="store_true", help="with --fixture: also send a request that loses 1 of its datagrams")
+    a = ap.parse_args()
+    host, port = a.target.rsplit(":", 1)
+    target = (host, int(port))
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+
+    if a.fixture:
+        total = 0
+        for req, folded in fixture():
+            meta = {"app": FIXTURE_APP + a.suffix, "host": "e2e-host", "pid": 4242, "req": req}
+            total += send_request(sock, target, meta, folded)[0]
+        if a.drop_fixture:
+            folded = [("{main};f%d;%s" % (i, "x" * 40), 1000 + i) for i in range(60)]  # needs >1 datagram
+            meta = {"app": FIXTURE_APP + a.suffix + "-lossy", "host": "e2e-host", "pid": 4243, "req": 0}
+            wall, n = send_request(sock, target, meta, folded, drop=1)
+            assert n >= 2, n
+            print(json.dumps({"lossy_wall_ns": wall, "lossy_datagrams": n}))
+        print(json.dumps({"fixture_wall_ns_total": total, "requests": 3}))
+        return
+
+    rng = random.Random(a.seed)
+    apps = [("shop-web", 6), ("shop-api", 4), ("billing-cli", 2)]
+    t0 = time.perf_counter()
+    for i in range(a.count):
+        app = rng.choices([x for x, _ in apps], [w for _, w in apps])[0]
+        meta = {"app": app, "host": "dev-%d" % rng.randint(1, 2), "pid": 1000 + i % 8, "req": i}
+        send_request(sock, target, meta, synth(rng, i))
+        if a.rate:
+            due = t0 + (i + 1) / a.rate
+            time.sleep(max(0, due - time.perf_counter()))
+    print(f"sent {a.count} requests to {a.target}", file=sys.stderr)
+
+if __name__ == "__main__":
+    main()
