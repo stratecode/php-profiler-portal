@@ -39,6 +39,7 @@ jobs:
         run: |
           docker compose ps -a
           docker compose logs --no-color --tail=200 clickhouse vector api
+          docker compose exec -T clickhouse sh -c 'ps; tail -n 40 /var/log/clickhouse-server/clickhouse-server.err.log; tail -n 40 /var/log/clickhouse-server/clickhouse-server.log; wget -S -O- http://localhost:8123/ping; wget -S -O- http://127.0.0.1:8123/ping' || true
       - if: always()
         run: docker compose logs --no-color > compose.log
       - if: always()
