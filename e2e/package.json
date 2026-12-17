@@ -1,0 +1,12 @@
+{
+  "name": "php-profiler-portal-e2e",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "test": "node run.mjs && node ui.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.63.0"
+  }
+}

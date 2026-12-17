@@ -1,0 +1,247 @@
+import Fastify, { type FastifyInstance } from "fastify";
+import websocket from "@fastify/websocket";
+import type { Config } from "./config.js";
+import type { Store } from "./db.js";
+import { LiveHub, type LiveRequest } from "./live.js";
+import { BadRange, buckets, chTime, parseRange, type TimeRange } from "./range.js";
+import { buildFlame, functionDetail, functionStats, type FoldedRow } from "./flame.js";
+
+type Q = Record<string, string | undefined>;
+
+const RANGE_QS = {
+  range: { type: "string" },
+  from: { type: "string" },
+  to: { type: "string" },
+  app: { type: "string", maxLength: 200 },
+} as const;
+
+const MAX_STACK_ROWS = 200_000;
+
+export interface App {
+  server: FastifyInstance;
+  hub: LiveHub;
+}
+
+export async function buildApp(cfg: Config, store: Store): Promise<App> {
+  const server = Fastify({ logger: process.env.LOG_LEVEL !== "silent" ? { level: process.env.LOG_LEVEL ?? "info" } : false });
+  const hub = new LiveHub();
+  await server.register(websocket);
+
+  server.setErrorHandler((err: Error & { statusCode?: number; validation?: unknown }, req, reply) => {
+    if (err instanceof BadRange) return reply.code(400).send({ error: err.message });
+    if (err.validation) return reply.code(400).send({ error: err.message });
+    req.log.error(err);
+    return reply.code(err.statusCode && err.statusCode < 500 ? err.statusCode : 500).send({ error: err.message });
+  });
+
+  server.addContentTypeParser("application/x-ndjson", { parseAs: "string" }, (_req, body, done) => done(null, body));
+
+  const win = (q: Q) => {
+    const r: TimeRange = parseRange(q);
+    return { r, p: { from: chTime(r.fromMs), to: chTime(r.toMs), app: q.app ?? "" } };
+  };
+  const WHERE = `ts >= {from:DateTime64(3)} AND ts <= {to:DateTime64(3)} AND ({app:String} = '' OR app = {app:String})`;
+
+  server.get("/api/health", async (_req, reply) => {
+    const up = await store.ping().catch(() => false);
+    return reply.code(up ? 200 : 503).send({ status: up ? "ok" : "degraded", clickhouse: up, live_clients: hub.size });
+  });
+
+  server.get("/api/apps", { schema: { querystring: { type: "object", properties: RANGE_QS } } }, async (req) => {
+    const { p } = win(req.query as Q);
+    const rows = await store.query(
+      `SELECT app, count() AS requests, max(ts) AS last_seen, quantile(0.95)(wall_ns) AS p95_ns
+       FROM requests WHERE ts >= {from:DateTime64(3)} AND ts <= {to:DateTime64(3)}
+       GROUP BY app ORDER BY requests DESC`,
+      p,
+    );
+    return { apps: rows };
+  });
+
+  server.get("/api/overview", { schema: { querystring: { type: "object", properties: RANGE_QS } } }, async (req) => {
+    const { r, p } = win(req.query as Q);
+    const [kpi] = await store.query<Record<string, number>>(
+      `SELECT count() AS requests, quantile(0.5)(wall_ns) AS p50_ns, quantile(0.95)(wall_ns) AS p95_ns,
+              quantile(0.99)(wall_ns) AS p99_ns, avg(wall_ns) AS avg_ns, max(wall_ns) AS max_ns,
+              sum(datagrams) AS datagrams_expected
+       FROM requests WHERE ${WHERE}`,
+      p,
+    );
+    const [recv] = await store.query<{ received: number; stacks: number }>(
+      `SELECT uniqExact(dgram) AS received, count() AS stacks FROM stack_samples WHERE ${WHERE}`,
+      p,
+    );
+    const series = await store.query<{ t: number; requests: number; p50_ns: number; p95_ns: number; p99_ns: number }>(
+      `SELECT intDiv(toUnixTimestamp(ts), {step:UInt32}) * {step:UInt32} AS t, count() AS requests,
+              quantile(0.5)(wall_ns) AS p50_ns, quantile(0.95)(wall_ns) AS p95_ns, quantile(0.99)(wall_ns) AS p99_ns
+       FROM requests WHERE ${WHERE} GROUP BY t ORDER BY t`,
+      { ...p, step: r.step },
+    );
+    const byT = new Map(series.map((s) => [Number(s.t), s]));
+    const filled = buckets(r).map((t) => byT.get(t) ?? { t, requests: 0, p50_ns: 0, p95_ns: 0, p99_ns: 0 });
+    const expected = kpi?.datagrams_expected ?? 0;
+    const received = recv?.received ?? 0;
+    return {
+      from: r.fromMs,
+      to: r.toMs,
+      step: r.step,
+      kpi: { ...kpi, datagrams_received: received, datagrams_lost: Math.max(0, expected - received), stacks: recv?.stacks ?? 0 },
+      series: filled,
+    };
+  });
+
+  server.get(
+    "/api/requests",
+    {
+      schema: {
+        querystring: {
+          type: "object",
+          properties: {
+            ...RANGE_QS,
+            sort: { type: "string", enum: ["ts", "wall_ns"] },
+            limit: { type: "integer", minimum: 1, maximum: 200, default: 50 },
+            offset: { type: "integer", minimum: 0, default: 0 },
+            min_ms: { type: "number", minimum: 0, default: 0 },
+          },
+        },
+      },
+    },
+    async (req) => {
+      const q = req.query as Q & { sort?: string; limit?: number; offset?: number; min_ms?: number };
+      const { p } = win(q);
+      const sort = q.sort === "wall_ns" ? "wall_ns" : "ts";
+      const params = { ...p, limit: q.limit ?? 50, offset: q.offset ?? 0, min_ns: Math.round((q.min_ms ?? 0) * 1e6) };
+      const cond = `${WHERE} AND wall_ns >= {min_ns:UInt64}`;
+      const [total] = await store.query<{ n: number }>(`SELECT count() AS n FROM requests WHERE ${cond}`, params);
+      const rows = await store.query<Record<string, unknown> & { rid: string }>(
+        `SELECT ts, app, host, pid, req, rid, wall_ns, datagrams FROM requests WHERE ${cond}
+         ORDER BY ${sort} DESC LIMIT {limit:UInt32} OFFSET {offset:UInt32}`,
+        params,
+      );
+      const got = rows.length
+        ? await store.query<{ rid: string; received: number; stacks: number }>(
+            `SELECT rid, uniqExact(dgram) AS received, count() AS stacks FROM stack_samples
+             WHERE rid IN {rids:Array(String)} AND ${WHERE} GROUP BY rid`,
+            { ...p, rids: rows.map((r) => r.rid) },
+          )
+        : [];
+      const g = new Map(got.map((x) => [x.rid, x]));
+      return {
+        total: total?.n ?? 0,
+        requests: rows.map((r) => ({ ...r, datagrams_received: g.get(r.rid)?.received ?? 0, stacks: g.get(r.rid)?.stacks ?? 0 })),
+      };
+    },
+  );
+
+  server.get("/api/requests/detail", { schema: { querystring: { type: "object", required: ["rid"], properties: { rid: { type: "string", maxLength: 400 } } } } }, async (req, reply) => {
+    const { rid } = req.query as { rid: string };
+    const [meta] = await store.query(
+      `SELECT ts, app, host, pid, req, rid, wall_ns, datagrams FROM requests WHERE rid = {rid:String} LIMIT 1`,
+      { rid },
+    );
+    const rows = await store.query<{ stack: string; ns: number }>(
+      `SELECT stack, sum(self_ns) AS ns FROM stack_samples WHERE rid = {rid:String} GROUP BY stack LIMIT ${MAX_STACK_ROWS}`,
+      { rid },
+    );
+    if (!meta && rows.length === 0) return reply.code(404).send({ error: "request not found" });
+    const [recv] = await store.query<{ received: number }>(
+      `SELECT uniqExact(dgram) AS received FROM stack_samples WHERE rid = {rid:String}`,
+      { rid },
+    );
+    return {
+      request: meta ?? null,
+      datagrams_received: recv?.received ?? 0,
+      total_ns: rows.reduce((a, r) => a + r.ns, 0),
+      flame: buildFlame(rows, 0.0002),
+      functions: functionStats(rows).slice(0, 200),
+    };
+  });
+
+  server.get(
+    "/api/functions",
+    {
+      schema: {
+        querystring: {
+          type: "object",
+          properties: {
+            ...RANGE_QS,
+            sort: { type: "string", enum: ["self_ns", "incl_ns", "requests"] },
+            limit: { type: "integer", minimum: 1, maximum: 500, default: 100 },
+            q: { type: "string", maxLength: 200 },
+          },
+        },
+      },
+    },
+    async (req) => {
+      const q = req.query as Q & { sort?: string; limit?: number };
+      const { p } = win(q);
+      // Output aliases must not shadow column names (self_ns, ts, app) used inside aggregates.
+      const sort = { self_ns: "x_self", incl_ns: "x_incl", requests: "x_requests" }[q.sort ?? ""] ?? "x_self";
+      const rows = await store.query<{ name: string; x_incl: number; x_self: number; x_requests: number }>(
+        `SELECT fn AS name, sum(self_ns) AS x_incl, sumIf(self_ns, fn = leaf) AS x_self, uniqExact(rid) AS x_requests
+         FROM stack_samples ARRAY JOIN arrayDistinct(splitByChar(';', stack)) AS fn
+         WHERE ${WHERE} AND ({q:String} = '' OR positionCaseInsensitive(fn, {q:String}) > 0)
+         GROUP BY fn ORDER BY ${sort} DESC LIMIT {limit:UInt32}`,
+        { ...p, q: q.q ?? "", limit: q.limit ?? 100 },
+      );
+      return { functions: rows.map((r) => ({ name: r.name, self_ns: r.x_self, incl_ns: r.x_incl, requests: r.x_requests })) };
+    },
+  );
+
+  server.get(
+    "/api/functions/detail",
+    { schema: { querystring: { type: "object", required: ["name"], properties: { ...RANGE_QS, name: { type: "string", maxLength: 1000 } } } } },
+    async (req) => {
+      const q = req.query as Q & { name: string };
+      const { p } = win(q);
+      const rows = await store.query<FoldedRow & { ns: number }>(
+        `SELECT stack, sum(self_ns) AS ns FROM stack_samples
+         WHERE ${WHERE} AND has(splitByChar(';', stack), {fn:String}) GROUP BY stack LIMIT ${MAX_STACK_ROWS}`,
+        { ...p, fn: q.name },
+      );
+      const slow = await store.query<{ rid: string; x_app: string; x_ts: string; x_ns: number }>(
+        `SELECT rid, any(app) AS x_app, any(ts) AS x_ts, sum(self_ns) AS x_ns FROM stack_samples
+         WHERE ${WHERE} AND has(splitByChar(';', stack), {fn:String}) GROUP BY rid ORDER BY x_ns DESC LIMIT 10`,
+        { ...p, fn: q.name },
+      );
+      return {
+        ...functionDetail(rows, q.name),
+        slowest_requests: slow.map((r) => ({ rid: r.rid, app: r.x_app, ts: r.x_ts, ns: r.x_ns })),
+      };
+    },
+  );
+
+  server.get("/api/flame", { schema: { querystring: { type: "object", properties: RANGE_QS } } }, async (req) => {
+    const { p } = win(req.query as Q);
+    const rows = await store.query<{ stack: string; ns: number }>(
+      `SELECT stack, sum(self_ns) AS ns FROM stack_samples WHERE ${WHERE} GROUP BY stack ORDER BY ns DESC LIMIT ${MAX_STACK_ROWS}`,
+      p,
+    );
+    return { flame: buildFlame(rows), paths: rows.length };
+  });
+
+  // --- live feed ---------------------------------------------------------
+  server.get("/api/ws", { websocket: true }, (socket, req) => {
+    const url = new URL(req.url, "http://x");
+    hub.add(socket, url.searchParams.get("app") ?? undefined);
+  });
+
+  // Vector pushes freshly stored requests here (NDJSON). Not proxied by the UI container.
+  server.post("/internal/events", async (req, reply) => {
+    if (req.headers["x-ingest-token"] !== cfg.ingestToken) return reply.code(401).send({ error: "bad token" });
+    let n = 0;
+    for (const line of String(req.body ?? "").split("\n")) {
+      if (!line.trim()) continue;
+      try {
+        hub.broadcast(JSON.parse(line) as LiveRequest);
+        n++;
+      } catch {
+        /* skip malformed line */
+      }
+    }
+    return { accepted: n };
+  });
+
+  hub.startHeartbeat();
+  return { server, hub };
+}

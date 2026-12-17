@@ -1,0 +1,65 @@
+<script setup lang="ts">
+import { computed, ref, watch } from "vue";
+import { RouterLink } from "vue-router";
+import { filters, get, type FnRow, type Overview, type RequestRow } from "../api";
+import { fmtInt, fmtNs, fmtPct } from "../format";
+import KpiCard from "../components/KpiCard.vue";
+import LineChart from "../components/LineChart.vue";
+import FnTable from "../components/FnTable.vue";
+import RequestsTable from "../components/RequestsTable.vue";
+
+const ov = ref<Overview>();
+const fns = ref<FnRow[]>([]);
+const slow = ref<RequestRow[]>([]);
+const error = ref("");
+
+async function load() {
+  try {
+    [ov.value, fns.value, slow.value] = await Promise.all([
+      get<Overview>("/overview"),
+      get<{ functions: FnRow[] }>("/functions", { sort: "self_ns", limit: 10 }).then((r) => r.functions),
+      get<{ requests: RequestRow[] }>("/requests", { sort: "wall_ns", limit: 8 }).then((r) => r.requests),
+    ]);
+    error.value = "";
+  } catch (e) { error.value = (e as Error).message; }
+}
+load();
+watch(() => filters.tick, load);
+
+const k = computed(() => ov.value?.kpi);
+const x = computed(() => ov.value?.series.map((s) => s.t) ?? []);
+const totalSelf = computed(() => fns.value.length ? Math.max(...fns.value.map((f) => f.incl_ns)) : 1);
+const lossPct = computed(() => (k.value && k.value.datagrams_expected ? k.value.datagrams_lost / k.value.datagrams_expected : 0));
+</script>
+
+<template>
+  <h1>Dashboard</h1>
+  <p v-if="error" class="err">{{ error }}</p>
+  <div class="grid kpis" v-if="k">
+    <KpiCard label="Requests" :value="fmtInt(k.requests)" :hint="`${fmtInt(k.stacks)} distinct call paths`" />
+    <KpiCard label="p50" :value="fmtNs(k.p50_ns)" />
+    <KpiCard label="p95" :value="fmtNs(k.p95_ns)" />
+    <KpiCard label="p99" :value="fmtNs(k.p99_ns)" :hint="`max ${fmtNs(k.max_ns)}`" />
+    <KpiCard label="Datagram loss" :value="fmtPct(lossPct)" :tone="lossPct === 0 ? 'good' : lossPct < 0.02 ? 'warn' : 'bad'"
+      :hint="`${fmtInt(k.datagrams_received)} of ${fmtInt(k.datagrams_expected)} received`" />
+  </div>
+  <div class="grid cols2" style="margin-top:14px" v-if="ov">
+    <div class="panel"><h2>Throughput (requests / {{ ov.step }}s)</h2>
+      <LineChart bars :x="x" :format="fmtInt" :series="[{ label: 'requests', color: 'var(--accent)', values: ov.series.map((s) => s.requests) }]" />
+    </div>
+    <div class="panel"><h2>Latency</h2>
+      <LineChart :x="x" :format="fmtNs" :series="[
+        { label: 'p50', color: '#4cc38a', values: ov.series.map((s) => s.p50_ns) },
+        { label: 'p95', color: '#f0b429', values: ov.series.map((s) => s.p95_ns) },
+        { label: 'p99', color: '#ef5b5b', values: ov.series.map((s) => s.p99_ns) }]" />
+    </div>
+  </div>
+  <div class="grid cols2" style="margin-top:14px">
+    <div class="panel"><h2>Hottest functions (self time) · <RouterLink to="/functions">all</RouterLink></h2>
+      <FnTable :rows="fns" :total="totalSelf" />
+    </div>
+    <div class="panel"><h2>Slowest requests · <RouterLink to="/requests">all</RouterLink></h2>
+      <RequestsTable :rows="slow" />
+    </div>
+  </div>
+</template>

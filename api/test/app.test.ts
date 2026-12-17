@@ -1,0 +1,68 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { WebSocket } from "ws";
+import { buildApp, type App } from "../src/app.js";
+import { loadConfig } from "../src/config.js";
+import type { Store } from "../src/db.js";
+
+const calls: { sql: string; params: Record<string, unknown> }[] = [];
+const store: Store = {
+  async query(sql, params = {}) {
+    calls.push({ sql, params });
+    return [];
+  },
+  ping: async () => true,
+  close: async () => {},
+};
+
+let app: App;
+let port: number;
+beforeAll(async () => {
+  process.env.LOG_LEVEL = "silent";
+  app = await buildApp({ ...loadConfig({}), ingestToken: "t" }, store);
+  await app.server.listen({ port: 0, host: "127.0.0.1" });
+  port = (app.server.server.address() as { port: number }).port;
+});
+afterAll(() => app.server.close());
+
+describe("api", () => {
+  it("health", async () => {
+    const r = await app.server.inject("/api/health");
+    expect(r.statusCode).toBe(200);
+    expect(r.json().status).toBe("ok");
+  });
+  it("validates ranges and unknown request ids", async () => {
+    expect((await app.server.inject("/api/overview?range=2y")).statusCode).toBe(400);
+    expect((await app.server.inject("/api/requests/detail?rid=nope")).statusCode).toBe(404);
+  });
+  it("passes user input as bound parameters, never inline", async () => {
+    calls.length = 0;
+    await app.server.inject({ url: "/api/functions", query: { app: "x' OR 1=1 --", q: "'; DROP TABLE x" } });
+    expect(calls[0]!.params.app).toBe("x' OR 1=1 --");
+    expect(calls[0]!.sql).not.toContain("DROP");
+    expect(calls[0]!.sql).not.toContain("1=1");
+  });
+  it("overview fills empty buckets", async () => {
+    const r = (await app.server.inject("/api/overview?range=15m")).json();
+    expect(r.series.length).toBeGreaterThan(10);
+    expect(r.series.every((s: { requests: number }) => s.requests === 0)).toBe(true);
+  });
+  it("rejects live events without the token, broadcasts with it (filtered by app)", async () => {
+    const ev = { ts: "2026-01-01T00:00:00Z", app: "a", host: "h", pid: 1, req: 1, rid: "h:1:1:0", wall_ns: 5, datagrams: 1 };
+    const body = JSON.stringify(ev) + "\n" + JSON.stringify({ ...ev, app: "b" }) + "\nnot json\n";
+    const post = (token: string) =>
+      fetch(`http://127.0.0.1:${port}/internal/events`, { method: "POST", headers: { "x-ingest-token": token, "content-type": "application/x-ndjson" }, body });
+    expect((await post("bad")).status).toBe(401);
+
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/api/ws?app=a`);
+    const got: any[] = [];
+    ws.on("message", (m) => got.push(JSON.parse(String(m))));
+    await new Promise((res) => ws.on("open", res));
+    await new Promise((res) => setTimeout(res, 50));
+    const r = await post("t");
+    expect(await r.json()).toEqual({ accepted: 2 });
+    await new Promise((res) => setTimeout(res, 100));
+    ws.close();
+    expect(got.map((g) => g.type)).toEqual(["hello", "request"]);
+    expect(got[1].data.app).toBe("a");
+  });
+});

@@ -1,0 +1,81 @@
+# Local trace portal for php-profiler.
+#   php-profiler --UDP--> vector --> clickhouse <-- api <-- ui (browser)
+#                                \--HTTP--> api --WebSocket--> ui (live)
+name: php-profiler-portal
+
+services:
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.8-alpine
+    environment:
+      CLICKHOUSE_DB: portal
+      CLICKHOUSE_USER: portal
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-portal}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "0"
+    volumes:
+      - clickhouse-data:/var/lib/clickhouse
+      - ./clickhouse/init:/docker-entrypoint-initdb.d:ro
+    ports:
+      - "127.0.0.1:8123:8123"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8123/ping | grep -q Ok"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  api:
+    build: ./api
+    environment:
+      CLICKHOUSE_URL: http://clickhouse:8123
+      CLICKHOUSE_USER: portal
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-portal}
+      CLICKHOUSE_DB: portal
+      INGEST_TOKEN: ${INGEST_TOKEN:-portal-dev}
+      PORT: "3000"
+    depends_on:
+      clickhouse: { condition: service_healthy }
+    ports:
+      - "127.0.0.1:${API_PORT:-3000}:3000"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3000/api/health | grep -q ok"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  vector:
+    image: timberio/vector:0.43.1-alpine
+    command: ["--config", "/etc/vector/vector.yaml"]
+    environment:
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-portal}
+      INGEST_TOKEN: ${INGEST_TOKEN:-portal-dev}
+    volumes:
+      - ./vector/vector.yaml:/etc/vector/vector.yaml:ro
+    ports:
+      # php-profiler sends here: PHP_PROFILER_UDP=127.0.0.1:9000
+      - "127.0.0.1:${UDP_PORT:-9000}:9000/udp"
+    depends_on:
+      clickhouse: { condition: service_healthy }
+      api: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8686/health | grep -q ok"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  ui:
+    build: ./ui
+    depends_on:
+      api: { condition: service_healthy }
+    ports:
+      - "127.0.0.1:${UI_PORT:-8080}:80"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost/api/health | grep -q ok"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+volumes:
+  clickhouse-data:
