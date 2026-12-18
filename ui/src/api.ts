@@ -51,3 +51,13 @@ export async function get<T>(path: string, params: Record<string, string | numbe
   if (!r.ok) throw new Error(((await r.json().catch(() => ({}))) as { error?: string }).error ?? `HTTP ${r.status}`);
   return (await r.json()) as T;
 }
+
+export interface Breakdown {
+  total_ns: number;
+  categories: { key: string; label: string; self_ns: number; share: number }[];
+  top: Record<string, { fn: string; self_ns: number }[]>;
+}
+export interface RouteBreakdown extends Breakdown { method: string; route: string }
+export interface ClassNode { name: string; self_ns: number; incl_ns: number; category: string; cats: Record<string, number> }
+export interface ClassEdge { from: string; to: string; ns: number; calls: number }
+export interface ClassGraphData { total_ns: number; nodes: ClassNode[]; edges: ClassEdge[]; hidden_nodes: number }

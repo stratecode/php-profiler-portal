@@ -7,6 +7,8 @@ import KpiCard from "../components/KpiCard.vue";
 import LineChart from "../components/LineChart.vue";
 import FnTable from "../components/FnTable.vue";
 import RequestsTable from "../components/RequestsTable.vue";
+import TimeBreakdown from "../components/TimeBreakdown.vue";
+import RouteBreakdown from "../components/RouteBreakdown.vue";
 import RoutesTable from "../components/RoutesTable.vue";
 
 const ov = ref<Overview>();
@@ -58,6 +60,10 @@ const lossPct = computed(() => (k.value && k.value.datagrams_expected ? k.value.
         { label: 'p95', color: '#f0b429', values: ov.series.map((s) => s.p95_ns) },
         { label: 'p99', color: '#ef5b5b', values: ov.series.map((s) => s.p99_ns) }]" />
     </div>
+  </div>
+  <div class="grid cols2" style="margin-top:14px">
+    <div class="panel"><h2>Where does the time go</h2><TimeBreakdown /></div>
+    <div class="panel"><h2>Time per HTTP call · <RouterLink to="/routes">all</RouterLink></h2><RouteBreakdown /></div>
   </div>
   <div class="panel" style="margin-top:14px" v-if="routes.length"><h2>Most used HTTP calls · <RouterLink to="/routes">all</RouterLink></h2>
     <RoutesTable :rows="routes" />

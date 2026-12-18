@@ -5,6 +5,8 @@ import { get } from "../api";
 import { fmtDateTime, fmtInt, fmtNs, fmtPct } from "../format";
 import KpiCard from "../components/KpiCard.vue";
 import LineChart from "../components/LineChart.vue";
+import TimeBreakdown from "../components/TimeBreakdown.vue";
+import ScopedClassGraph from "../components/ScopedClassGraph.vue";
 import StatusChip from "../components/StatusChip.vue";
 
 interface Detail {
@@ -38,6 +40,10 @@ const s = computed(() => d.value?.summary ?? {});
       <KpiCard label="5xx" :value="fmtInt(s.errors_5xx ?? 0)" :tone="s.errors_5xx ? 'bad' : 'good'" :hint="fmtPct((s.errors_5xx ?? 0) / Math.max(1, s.requests ?? 1)) + ' of requests'" />
       <KpiCard label="4xx" :value="fmtInt(s.errors_4xx ?? 0)" :tone="s.errors_4xx ? 'warn' : 'good'" />
     </div>
+    <div class="panel" style="margin-top:14px" data-testid="route-breakdown-panel"><h2>Where the time goes</h2>
+      <TimeBreakdown :scope="{ route: key, method }" />
+    </div>
+    <div class="panel" style="margin-top:14px"><h2>Classes involved</h2><ScopedClassGraph :scope="{ route: key, method }" /></div>
     <div class="grid cols2" style="margin-top:14px">
       <div class="panel"><h2>Calls over time (per {{ d.step }}s)</h2>
         <LineChart bars :x="x" :format="fmtInt" :series="[

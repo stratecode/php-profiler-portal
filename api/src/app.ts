@@ -4,6 +4,7 @@ import type { Config } from "./config.js";
 import type { Store } from "./db.js";
 import { LiveHub, type LiveRequest } from "./live.js";
 import { BadRange, buckets, chTime, parseRange, type TimeRange } from "./range.js";
+import { categorySql, classGraph, summarize, type CategoryRow } from "./breakdown.js";
 import { buildFlame, functionDetail, functionStats, type FoldedRow } from "./flame.js";
 
 type Q = Record<string, string | undefined>;
@@ -174,6 +175,85 @@ export async function buildApp(cfg: Config, store: Store): Promise<App> {
       flame: buildFlame(rows, 0.0002),
       functions: functionStats(rows).slice(0, 200),
     };
+  });
+
+  // --- where the time goes: categories and class graph ----------------------
+  const SCOPE_QS = {
+    ...RANGE_QS,
+    rid: { type: "string", maxLength: 300 },
+    route: { type: "string", maxLength: 1000 },
+    method: { type: "string", maxLength: 16 },
+  } as const;
+  /** Rows of stack_samples for one request, one route (over the window) or everything in the window. */
+  const scope = (q: Q) => {
+    const { p } = win(q);
+    const params = { ...p, rid: q.rid ?? "", route: q.route ?? "", method: q.method ?? "" };
+    if (q.rid) return { params, cond: `rid = {rid:String}` };
+    if (q.route) {
+      return {
+        params,
+        cond: `${WHERE} AND rid IN (SELECT rid FROM requests WHERE ${WHERE} AND http_route_key = {route:String}
+                 AND ({method:String} = '' OR http_method = {method:String}))`,
+      };
+    }
+    return { params, cond: WHERE };
+  };
+  const CAT = categorySql("leaf");
+
+  server.get("/api/breakdown", { schema: { querystring: { type: "object", properties: SCOPE_QS } } }, async (req) => {
+    const { params, cond } = scope(req.query as Q);
+    const rows = await store.query<CategoryRow>(
+      `SELECT ${CAT} AS cat, leaf, sum(self_ns) AS ns FROM stack_samples WHERE ${cond} GROUP BY cat, leaf LIMIT ${MAX_STACK_ROWS}`,
+      params,
+    );
+    return summarize(rows);
+  });
+
+  server.get(
+    "/api/breakdown/routes",
+    {
+      schema: {
+        querystring: {
+          type: "object",
+          properties: { ...RANGE_QS, method: { type: "string", maxLength: 16 }, limit: { type: "integer", minimum: 1, maximum: 50, default: 10 } },
+        },
+      },
+    },
+    async (req) => {
+      const q = req.query as Q & { limit?: number };
+      const { p } = win(q);
+      const rows = await store.query<{ x_method: string; x_route: string; x_cat: string; x_ns: number }>(
+        `SELECT r.m AS x_method, r.k AS x_route, ${CAT} AS x_cat, sum(s.self_ns) AS x_ns
+         FROM stack_samples AS s
+         INNER JOIN (SELECT rid, http_method AS m, http_route_key AS k FROM requests
+                     WHERE ${WHERE} AND http_method != '' AND ({method:String} = '' OR http_method = {method:String})) AS r
+           ON s.rid = r.rid
+         WHERE s.ts >= {from:DateTime64(3)} AND s.ts <= {to:DateTime64(3)}
+         GROUP BY x_method, x_route, x_cat LIMIT ${MAX_STACK_ROWS}`,
+        { ...p, method: q.method ?? "" },
+      );
+      const by = new Map<string, { method: string; route: string; rows: CategoryRow[] }>();
+      for (const r of rows) {
+        const k = `${r.x_method} ${r.x_route}`;
+        const e = by.get(k) ?? { method: r.x_method, route: r.x_route, rows: [] };
+        e.rows.push({ cat: r.x_cat, leaf: "", ns: r.x_ns });
+        by.set(k, e);
+      }
+      const routes = [...by.values()]
+        .map((e) => ({ method: e.method, route: e.route, ...summarize(e.rows, 0) }))
+        .sort((a, b) => b.total_ns - a.total_ns)
+        .slice(0, q.limit ?? 10);
+      return { routes };
+    },
+  );
+
+  server.get("/api/classes", { schema: { querystring: { type: "object", properties: SCOPE_QS } } }, async (req) => {
+    const { params, cond } = scope(req.query as Q);
+    const rows = await store.query<{ stack: string; ns: number }>(
+      `SELECT stack, sum(self_ns) AS ns FROM stack_samples WHERE ${cond} GROUP BY stack ORDER BY ns DESC LIMIT ${MAX_STACK_ROWS}`,
+      params,
+    );
+    return classGraph(rows);
   });
 
   // --- routes: the same HTTP call grouped over time ------------------------

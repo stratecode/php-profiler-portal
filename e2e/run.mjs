@@ -157,6 +157,37 @@ const tdet = (await get(`/requests/detail?rid=${encodeURIComponent((await get(`/
 assert.deepEqual([tdet.http_query_keys, tdet.http_headers, tdet.wall_ns, tdet.http_host], [["token", "page"], { "x-request-id": "r-1" }, 1423909, "127.0.0.1:8765"]);
 ok("extension sample over TCP (NDJSON): stored, 0 datagrams lost, POST /orders/{id} 500 with query keys and header");
 
+// 4b. where the time goes: one request spanning every category, plus the class graph
+const CAT_APP = `e2e-cat${SUFFIX}`;
+const catOut = JSON.parse(execFileSync("python3", ["../tools/send-sample.py", "--cat-fixture", "--suffix", SUFFIX, "--target", UDP], { encoding: "utf8" }));
+assert.equal(catOut.cat_wall_ns, 1_650_000);
+const cq = `app=${encodeURIComponent(CAT_APP)}&range=15m`;
+const bd = await until("category breakdown", async () => {
+  const b = await get(`/breakdown?${cq}`);
+  return b.total_ns === 1_650_000 ? b : null;
+});
+const catNs = Object.fromEntries(bd.categories.map((c) => [c.key, c.self_ns]));
+assert.deepEqual(catNs, { db: 600_000, http: 300_000, io: 150_000, compile: 100_000, wait: 50_000, php: 450_000 });
+assert.equal(bd.top.db[0].fn, "PDOStatement::execute");
+assert.equal(bd.top.http[0].fn, "curl_exec");
+const bdRoute = await get(`/breakdown?${cq}&route=${encodeURIComponent("/cat/{id}")}&method=GET`);
+assert.equal(bdRoute.total_ns, 1_650_000);
+const bdRoutes = (await get(`/breakdown/routes?${cq}`)).routes;
+assert.deepEqual([bdRoutes[0].method, bdRoutes[0].route, bdRoutes[0].total_ns], ["GET", "/cat/{id}", 1_650_000]);
+const catRid = (await get(`/requests?${cq}`)).requests[0].rid;
+assert.equal((await get(`/breakdown?rid=${encodeURIComponent(catRid)}`)).total_ns, 1_650_000);
+const cg = await get(`/classes?${cq}`);
+const cn = Object.fromEntries(cg.nodes.map((n) => [n.name, n]));
+assert.equal(cn.PDOStatement.category, "db");
+assert.equal(cn.curl_exec.category, "http"); // waiting built-ins stay visible as their own node
+assert.equal(cn.curl_exec.self_ns, 300_000);
+assert.equal(cn.Ctl.incl_ns, 1_550_000);
+const edge = (f, t) => cg.edges.find((e) => e.from === f && e.to === t);
+assert.equal(edge("Repo", "PDOStatement").ns, 600_000);
+assert.equal(edge("Ctl", "Gw").ns, 350_000);
+assert.equal(edge("{main}", "Ctl").ns, 1_550_000);
+ok("breakdown: db 600µs / http 300µs / io 150µs / compile 100µs / sleep 50µs / php 450µs (request, route and app scope); class graph edges carry the right time");
+
 // 5. validation + safety
 assert.equal((await fetch(`${API}/api/overview?range=nope`)).status, 400);
 assert.equal((await fetch(`${API}/internal/events`, { method: "POST", body: "{}" })).status, 401);

@@ -51,20 +51,33 @@ def synth(rng, kind):
     """A plausible request: controller -> service -> repository/PDO, with jitter."""
     ctrl = ["App\\Http\\OrderController::show", "App\\Http\\CartController::add", "App\\Http\\SearchController::index"][kind % 3]
     j = lambda base: max(1000, int(rng.gauss(base, base * 0.25)))
+    root = f"{{main}};Kernel::handle;Router::dispatch;{ctrl}"
+    svc = root + ";App\\Service\\OrderService::load"
+    repo = svc + ";App\\Repository\\OrderRepository::find"
+    view = root + ";App\\View\\Renderer::render"
     stacks = [
         ("{main}", j(150_000)),
         ("{main};Kernel::handle", j(300_000)),
         ("{main};Kernel::handle;Router::dispatch", j(200_000)),
-        (f"{{main}};Kernel::handle;Router::dispatch;{ctrl}", j(400_000)),
-        (f"{{main}};Kernel::handle;Router::dispatch;{ctrl};Service::load", j(900_000)),
-        (f"{{main}};Kernel::handle;Router::dispatch;{ctrl};Service::load;PDO::prepare", j(250_000)),
-        (f"{{main}};Kernel::handle;Router::dispatch;{ctrl};Service::load;PDOStatement::execute", j(4_000_000 if kind % 3 == 2 else 1_500_000)),
-        (f"{{main}};Kernel::handle;Router::dispatch;{ctrl};View::render", j(1_200_000)),
-        (f"{{main}};Kernel::handle;Router::dispatch;{ctrl};View::render;json_encode", j(600_000)),
+        (root, j(400_000)),
+        (svc, j(500_000)),
+        (repo, j(200_000)),
+        (repo + ";PDO::prepare", j(250_000)),
+        (repo + ";PDOStatement::execute", j(4_000_000 if kind % 3 == 2 else 1_500_000)),
+        (root + ";App\\Cache\\Store::get;Redis::get", j(150_000)),
+        (view, j(700_000)),
+        (view + ";json_encode", j(600_000)),
+        (view + ";compile: /app/templates/page.php", j(120_000)),
+        (view + ";file_get_contents", j(180_000)),
     ]
+    if kind % 3 == 0:  # the order page calls a payment gateway
+        gw = svc + ";App\\Gateway\\PaymentClient::status"
+        stacks += [(gw, j(100_000)), (gw + ";curl_exec", j(2_500_000))]
+    if rng.random() < 0.03:
+        stacks.append((root + ";usleep", j(500_000)))
     if rng.random() < 0.05:  # occasional N+1
         for i in range(60):
-            stacks.append((f"{{main}};Kernel::handle;Router::dispatch;{ctrl};Service::load;PDOStatement::execute", j(300_000)))
+            stacks.append((repo + ";PDOStatement::execute", j(300_000)))
     # a lot of distinct paths now and then, to exercise multi-datagram requests
     if rng.random() < 0.15:
         for i in range(40):
@@ -107,6 +120,21 @@ def fixture():
     ]
     return [(r["req"], [(s, ns * r["scale"]) for s, ns in base], https[i]) for i, r in enumerate(reqs)]
 
+# Deterministic stacks covering every time category (1 request, route /cat/{id}); totals in µs:
+# db 600, http 300, io 150, compile 100, wait 50, php 450 = 1650.
+CAT_APP = "e2e-cat"
+def cat_fixture():
+    base = [
+        ("{main}", 100), ("{main};Ctl::show", 200), ("{main};Ctl::show;Repo::find", 100),
+        ("{main};Ctl::show;Repo::find;PDOStatement::execute", 600),
+        ("{main};Ctl::show;Gw::call", 50), ("{main};Ctl::show;Gw::call;curl_exec", 300),
+        ("{main};Ctl::show;View::render;file_get_contents", 150),
+        ("{main};Ctl::show;View::render;compile: /app/t.php", 100),
+        ("{main};Ctl::show;usleep", 50),
+    ]
+    http = {"method": "GET", "path": "/cat/7", "status": 200, "route": "/cat/{id}"}
+    return [(s, ns * 1000) for s, ns in base], http
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--target", default="127.0.0.1:9000")
@@ -114,12 +142,19 @@ def main():
     ap.add_argument("--rate", type=float, default=50, help="requests/s, 0 = as fast as possible")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--fixture", action="store_true")
+    ap.add_argument("--cat-fixture", action="store_true", help="one request whose time spans every category (e2e)")
     ap.add_argument("--suffix", default="", help="with --fixture: appended to the app name (isolates runs)")
     ap.add_argument("--drop-fixture", action="store_true", help="with --fixture: also send a request that loses 1 of its datagrams")
     a = ap.parse_args()
     host, port = a.target.rsplit(":", 1)
     target = (host, int(port))
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+
+    if a.cat_fixture:
+        folded, http = cat_fixture()
+        meta = {"app": CAT_APP + a.suffix, "host": "e2e-host", "pid": 4244, "req": 0}
+        print(json.dumps({"cat_wall_ns": send_request(sock, target, meta, folded, http=http)[0]}))
+        return
 
     if a.fixture:
         total = 0
