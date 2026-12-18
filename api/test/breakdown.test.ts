@@ -7,6 +7,8 @@ describe("categoryOf", () => {
     ["mysqli_query", "db"],
     ["Redis::get", "db"],
     ["curl_exec", "http"],
+    ["SQL: SELECT * FROM t WHERE id = ?", "db"],
+    ["SQL prepare: INSERT INTO t VALUES (?, ?)", "db"],
     ["GuzzleHttp\\Handler\\CurlHandler::__invoke", "http"],
     ["file_get_contents", "io"],
     ["fopen", "io"],
@@ -54,6 +56,7 @@ describe("classGraph", () => {
     expect(classOf("App\\A::run")).toBe("App\\A");
     expect(classOf("json_encode")).toBe("(functions)");
     expect(classOf("curl_exec")).toBe("curl_exec");
+    expect(classOf("SQL: SELECT a::int FROM t")).toBe("(SQL statements)");
     expect(classOf("compile: /x.php")).toBe("(includes)");
     expect(classOf("{main}")).toBe("{main}");
   });

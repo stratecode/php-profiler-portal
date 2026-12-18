@@ -48,6 +48,8 @@ transforms:
     route:
       stacks: '.type == "stacks"'
       request: '.type == "request"'
+      sql: '.type == "sql"'
+      io: '.type == "io"'
 
   explode_stacks:
     type: remap
@@ -62,6 +64,82 @@ transforms:
         row = array(s) ?? []
         if length(row) == 2 {
           out = push(out, merge(base, {"stack": to_string(row[0]) ?? "", "self_ns": int(row[1]) ?? 0}))
+        }
+      }
+      . = out
+
+  # One row per distinct query of a request (an array output becomes one event per element).
+  explode_sql:
+    type: remap
+    inputs: [route_type.sql]
+    source: |
+      base = { "ts": .ts, "app": .app, "host": .host, "pid": .pid, "req": .req, "rid": .rid }
+      out = []
+      for_each(array(.queries) ?? []) -> |_i, q| {
+        q = object(q) ?? {}
+        sql = string(q.sql) ?? ""
+        repeated = if q.repeated == true { 1 } else { 0 }
+        if sql != "" {
+          out = push(out, merge(base, {
+            "kind": string(q.kind) ?? "",
+            "sql": sql,
+            "calls": int(q.count) ?? 0,
+            "errors": int(q.errors) ?? 0,
+            "total_ns": int(q.total_ns) ?? 0,
+            "max_ns": int(q.max_ns) ?? 0,
+            "rows": int(q.rows) ?? -1,
+            "repeated": repeated,
+            "callers": encode_json(array(q.callers) ?? [])
+          }))
+        }
+      }
+      . = out
+
+  # One row per I/O entry. `path` entries are files or URLs; `function` entries are totals per PHP function.
+  explode_io:
+    type: remap
+    inputs: [route_type.io]
+    source: |
+      base = { "ts": .ts, "app": .app, "host": .host, "pid": .pid, "req": .req, "rid": .rid }
+      out = []
+      for_each(array(.ops) ?? []) -> |_i, op| {
+        op = object(op) ?? {}
+        path = string(op.path) ?? ""
+        fn = string(op.function) ?? ""
+        if path != "" || fn != "" {
+          kind = if path == "" { "function" } else if match(path, r'^https?://') { "http" } else { "file" }
+          entry = if path == "" { "function" } else { "path" }
+          # Outgoing calls to /users/1 and /users/2 are the same endpoint.
+          target = path
+          if kind == "http" {
+            segs = []
+            for_each(split(path, "/")) -> |_i, seg| {
+              s = seg
+              s = if match(s, r'^[0-9]+$') {
+                "{id}"
+              } else if match(s, r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$') {
+                "{uuid}"
+              } else if match(s, r'^[0-9a-fA-F]{16,}$') {
+                "{hash}"
+              } else {
+                s
+              }
+              segs = push(segs, s)
+            }
+            target = join(segs, separator: "/") ?? path
+          }
+          out = push(out, merge(base, {
+            "entry": entry,
+            "kind": kind,
+            "fn": fn,
+            "path": path,
+            "target": target,
+            "calls": int(op.calls) ?? 0,
+            "errors": int(op.errors) ?? 0,
+            "time_ns": int(op.time_ns) ?? 0,
+            "bytes_read": int(op.bytes_read) ?? 0,
+            "bytes_written": int(op.bytes_written) ?? 0
+          }))
         }
       }
       . = out
@@ -104,6 +182,8 @@ transforms:
       }
       # `mem` is sent by every request (bytes); `error` only when the request ended in a fatal.
       # An out-of-memory fatal is recognised by PHP's own message.
+      sqlt = object(.sql) ?? {}
+      iot = object(.io) ?? {}
       mem = object(.mem) ?? {}
       err = object(.error) ?? {}
       err_message = string(err.message) ?? ""
@@ -111,6 +191,15 @@ transforms:
       . = {
         "ts": .ts, "app": .app, "host": .host, "pid": .pid, "req": .req,
         "rid": .rid, "wall_ns": int(.wall_ns) ?? 0, "datagrams": int(.datagrams) ?? 0,
+        "sql_calls": int(sqlt.calls) ?? 0,
+        "sql_time_ns": int(sqlt.time_ns) ?? 0,
+        "sql_messages": int(sqlt.messages) ?? 0,
+        "io_calls": int(iot.calls) ?? 0,
+        "io_errors": int(iot.errors) ?? 0,
+        "io_time_ns": int(iot.time_ns) ?? 0,
+        "io_bytes_read": int(iot.bytes_read) ?? 0,
+        "io_bytes_written": int(iot.bytes_written) ?? 0,
+        "io_messages": int(iot.messages) ?? 0,
         "mem_peak_bytes": int(mem.peak_bytes) ?? 0,
         "mem_peak_real_bytes": int(mem.peak_real_bytes) ?? 0,
         "mem_usage_bytes": int(mem.usage_bytes) ?? 0,
@@ -145,6 +234,30 @@ sinks:
     date_time_best_effort: true
     encoding: { timestamp_format: rfc3339 }
     batch: { max_events: 5000, timeout_secs: 1 }
+
+  clickhouse_sql:
+    type: clickhouse
+    inputs: [explode_sql]
+    endpoint: http://clickhouse:8123
+    database: portal
+    table: sql_queries
+    auth: { strategy: basic, user: portal, password: "${CLICKHOUSE_PASSWORD}" }
+    skip_unknown_fields: true
+    date_time_best_effort: true
+    encoding: { timestamp_format: rfc3339 }
+    batch: { max_events: 2000, timeout_secs: 1 }
+
+  clickhouse_io:
+    type: clickhouse
+    inputs: [explode_io]
+    endpoint: http://clickhouse:8123
+    database: portal
+    table: io_ops
+    auth: { strategy: basic, user: portal, password: "${CLICKHOUSE_PASSWORD}" }
+    skip_unknown_fields: true
+    date_time_best_effort: true
+    encoding: { timestamp_format: rfc3339 }
+    batch: { max_events: 2000, timeout_secs: 1 }
 
   clickhouse_requests:
     type: clickhouse

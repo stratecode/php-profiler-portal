@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref } from "vue";
-import { get, type FlameNode, type FnRow, type HttpMeta } from "../api";
+import { get, type FlameNode, type FnRow, type HttpMeta, type RequestIo, type RequestQuery } from "../api";
 import { fmtBytes, fmtDateTime, fmtInt, fmtNs, fmtPct } from "../format";
 import FlameGraph from "../components/FlameGraph.vue";
 import FnTable from "../components/FnTable.vue";
@@ -10,9 +10,12 @@ import StatusChip from "../components/StatusChip.vue";
 import { RouterLink } from "vue-router";
 
 const props = defineProps<{ rid: string }>();
-interface Detail { request: HttpMeta | null; datagrams_received: number; total_ns: number; flame: FlameNode; functions: FnRow[] }
+interface Detail { request: HttpMeta | null; datagrams_received: number; total_ns: number; flame: FlameNode; functions: FnRow[]; queries: RequestQuery[]; io: RequestIo[] }
 const d = ref<Detail>();
 const error = ref("");
+const callers = (q: RequestQuery): { function: string; line: number; count: number }[] => { try { return JSON.parse(q.callers); } catch { return []; } };
+const fns = (d: Detail) => d.io.filter((o) => o.entry === "function");
+const paths = (d: Detail) => d.io.filter((o) => o.entry === "path");
 get<Detail>("/requests/detail", { rid: props.rid }, false).then((r) => (d.value = r)).catch((e) => (error.value = e.message));
 </script>
 
@@ -60,6 +63,30 @@ get<Detail>("/requests/detail", { rid: props.rid }, false).then((r) => (d.value 
       <div v-else-if="d.request.http_query_keys.length" style="margin-top:6px">Query parameters: <span v-for="k in d.request.http_query_keys" :key="k" class="chip mono" style="margin-right:6px">{{ k }}</span></div>
       <table v-if="Object.keys(d.request.http_headers).length" style="margin-top:8px"><tbody>
         <tr v-for="(v, k) in d.request.http_headers" :key="k"><td class="mono muted">{{ k }}</td><td class="mono wrap">{{ v }}</td></tr>
+      </tbody></table>
+    </div>
+    <div class="panel" style="margin-bottom:14px" v-if="d.queries.length" data-testid="req-sql">
+      <h2>SQL · {{ fmtInt(d.request?.sql_calls ?? d.queries.reduce((a, q) => a + q.calls, 0)) }} statements · {{ fmtNs(d.request?.sql_time_ns ?? 0) }}</h2>
+      <table><thead><tr><th>Statement</th><th class="num">Runs</th><th class="num">Total</th><th class="num">Max</th><th class="num">Rows</th><th class="num">Errors</th><th>Called from</th></tr></thead><tbody>
+        <tr v-for="q in d.queries" :key="q.kind + q.sql">
+          <td class="mono wrap"><span class="chip">{{ q.kind }}</span> <span v-if="q.repeated" class="chip server" title="same statement repeated: N+1 suspect" data-testid="n1-chip">N+1</span>
+            <RouterLink :to="{ name: 'query', query: { sql: q.sql, kind: q.kind } }">{{ q.sql.length > 200 ? q.sql.slice(0, 200) + "…" : q.sql }}</RouterLink></td>
+          <td class="num">{{ q.calls }}</td><td class="num">{{ fmtNs(q.total_ns) }}</td><td class="num">{{ fmtNs(q.max_ns) }}</td>
+          <td class="num">{{ q.rows >= 0 ? q.rows : "–" }}</td><td class="num" :class="{ err: q.errors > 0 }">{{ q.errors }}</td>
+          <td class="mono wrap muted"><div v-for="c in callers(q).slice(0, 3)" :key="c.function + c.line">{{ c.function }}:{{ c.line }} ×{{ c.count }}</div></td>
+        </tr>
+      </tbody></table>
+    </div>
+    <div class="panel" style="margin-bottom:14px" v-if="d.io.length" data-testid="req-io">
+      <h2>File and HTTP I/O · {{ fmtInt(d.request?.io_calls ?? 0) }} operations · {{ fmtNs(d.request?.io_time_ns ?? 0) }}
+        <span v-if="d.request?.io_errors" class="chip server">{{ d.request.io_errors }} failed</span>
+        <span class="muted" v-if="d.request?.io_bytes_read || d.request?.io_bytes_written"> · {{ fmtBytes(d.request.io_bytes_read) }} read / {{ fmtBytes(d.request.io_bytes_written) }} written</span></h2>
+      <table><thead><tr><th>Function</th><th class="num">Calls</th><th class="num">Time</th><th class="num">Errors</th><th class="num">Read</th><th class="num">Written</th></tr></thead><tbody>
+        <tr v-for="o in fns(d)" :key="o.fn"><td class="mono">{{ o.fn }}</td><td class="num">{{ o.calls }}</td><td class="num">{{ fmtNs(o.time_ns) }}</td><td class="num" :class="{ err: o.errors > 0 }">{{ o.errors }}</td><td class="num">{{ fmtBytes(o.bytes_read) }}</td><td class="num">{{ fmtBytes(o.bytes_written) }}</td></tr>
+      </tbody></table>
+      <h3 style="margin:12px 0 4px" v-if="paths(d).length">Slowest targets</h3>
+      <table v-if="paths(d).length" data-testid="req-io-paths"><thead><tr><th>Target</th><th class="num">Calls</th><th class="num">Time</th><th class="num">Errors</th><th class="num">Read</th><th class="num">Written</th></tr></thead><tbody>
+        <tr v-for="o in paths(d)" :key="o.path"><td class="mono wrap">{{ o.path }}</td><td class="num">{{ o.calls }}</td><td class="num">{{ fmtNs(o.time_ns) }}</td><td class="num" :class="{ err: o.errors > 0 }">{{ o.errors }}</td><td class="num">{{ fmtBytes(o.bytes_read) }}</td><td class="num">{{ fmtBytes(o.bytes_written) }}</td></tr>
       </tbody></table>
     </div>
     <div class="panel" style="margin-bottom:14px" data-testid="req-breakdown"><h2>Where the time went</h2>

@@ -174,3 +174,62 @@ tests:
               assert_eq!(.error_type, "")
               assert_eq!(.error_message, "")
               assert_eq!(.error_oom, 0)
+
+  - name: sql message becomes one row per query, with N+1 flag, unknown rows and callers kept
+    inputs:
+      - insert_at: normalize
+        type: vrl
+        source: |
+          . = parse_json!(s'{"v":1,"type":"sql","app":"s","host":"vm","pid":3,"req":1,"ts_ms":5,"queries":[{"kind":"execute","sql":"INSERT INTO t VALUES (?, ?)","count":6,"errors":0,"total_ns":20837,"max_ns":10193,"rows":null,"repeated":true,"callers":[{"function":"{main}","line":8,"count":6}]}]}')
+    outputs:
+      - extract_from: explode_sql
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.sql, "INSERT INTO t VALUES (?, ?)")
+              assert_eq!(.kind, "execute")
+              assert_eq!(.calls, 6)
+              assert_eq!(.total_ns, 20837)
+              assert_eq!(.max_ns, 10193)
+              assert_eq!(.rows, -1)
+              assert_eq!(.repeated, 1)
+              assert_eq!(.rid, "vm:3:1:5")
+              assert_eq!(parse_json!(.callers), [{"function": "{main}", "line": 8, "count": 6}])
+
+  - name: io message separates function totals from file and URL entries
+    inputs:
+      - insert_at: normalize
+        type: vrl
+        source: |
+          . = parse_json!(s'{"v":1,"type":"io","app":"s","host":"vm","pid":3,"req":1,"ts_ms":5,"ops":[{"function":"curl_exec","calls":4,"errors":1,"time_ns":3648162,"bytes_read":6,"bytes_written":0},{"path":"http://127.0.0.1:18091/a","calls":1,"errors":0,"time_ns":2695339,"bytes_read":2,"bytes_written":0},{"path":"/tmp/x","calls":2,"errors":0,"time_ns":157341,"bytes_read":0,"bytes_written":5},{"path":"https://api.example.com/v1/users/42/orders/9f8e7d6c5b4a39281706f5e4d3c2b1a0","calls":1,"errors":0,"time_ns":5,"bytes_read":0,"bytes_written":0}]}')
+    outputs:
+      - extract_from: explode_io
+        conditions:
+          - type: vrl
+            source: |
+              assert!(includes(["function", "http", "file"], .kind))
+              assert!(includes(["function", "path"], .entry))
+              if .kind == "function" { assert_eq!(.fn, "curl_exec"); assert_eq!(.path, ""); assert_eq!(.entry, "function"); assert_eq!(.errors, 1) }
+              if .kind == "http" { assert_eq!(.path, "http://127.0.0.1:18091/a"); assert_eq!(.entry, "path"); assert_eq!(.bytes_read, 2); assert_eq!(.target, "http://127.0.0.1:18091/a") }
+              if .path == "https://api.example.com/v1/users/42/orders/9f8e7d6c5b4a39281706f5e4d3c2b1a0" { assert_eq!(.target, "https://api.example.com/v1/users/{id}/orders/{hash}") }
+              if .kind == "file" && .path == "/tmp/x" { assert_eq!(.path, "/tmp/x"); assert_eq!(.bytes_written, 5); assert_eq!(.fn, "") }
+              true
+
+  - name: request totals for sql and io are flattened; their absence means zeros
+    inputs:
+      - insert_at: normalize
+        type: vrl
+        source: |
+          . = parse_json!(s'{"v":1,"type":"request","app":"s","host":"vm","pid":3,"req":1,"ts_ms":5,"wall_ns":4405088,"datagrams":1,"sql":{"calls":9,"time_ns":224768,"messages":1},"io":{"calls":6,"errors":1,"time_ns":3805503,"bytes_read":6,"bytes_written":5,"messages":1}}')
+      - insert_at: normalize
+        type: vrl
+        source: |
+          . = parse_json!(s'{"v":1,"type":"request","app":"s","host":"vm","pid":3,"req":2,"ts_ms":5,"wall_ns":1,"datagrams":1}')
+    outputs:
+      - extract_from: shape_requests
+        conditions:
+          - type: vrl
+            source: |
+              if .req == 1 { assert_eq!([.sql_calls, .sql_time_ns, .sql_messages, .io_calls, .io_errors, .io_time_ns, .io_bytes_read, .io_bytes_written, .io_messages], [9, 224768, 1, 6, 1, 3805503, 6, 5, 1]) }
+              if .req == 2 { assert_eq!([.sql_calls, .io_calls, .io_bytes_read], [0, 0, 0]) }
+              true

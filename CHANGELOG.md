@@ -9,5 +9,6 @@
 - Donut chart of the time split next to the category legend.
 - Memory per request: peak/limit/RSS from `request.mem`, fatal errors from `request.error`, out-of-memory detection; dashboard KPIs and chart, most memory-hungry requests, per-route memory p95 and OOM count, request detail with memory bar and fatal message, `error=fatal|oom` filter.
 - Live view filters by URL/route, HTTP method, status and class or method, applied by the server over the WebSocket (changeable without reconnecting).
+- SQL and I/O from the extension's `sql`/`io` messages (migration 004): Queries view with N+1 filter and statement detail (callers, slowest requests), I/O view (external HTTP, files, per-function totals), SQL/I/O panels and columns on request detail and lists, dashboard KPIs (SQL queries, N+1 suspects, file/HTTP I/O) and panels, average SQL per request on routes; `SQL: …` frames count as database time. PROTOCOL corrected: PHP-FPM reports OOM on 7.4 too, only the CLI before 8.2 sends nothing.
 - ClickHouse migrations applied by a `migrate` service (existing volumes keep their data).
 - Datagram loss accounting, synthetic traffic generator, Vector unit tests, API unit tests, end-to-end test.

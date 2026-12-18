@@ -84,6 +84,42 @@ assert.match(await page.textContent('[data-testid="mem-meta"]'), /peak \(real\) 
 await page.screenshot({ path: "../e2e-artifacts/request-oom.png" });
 step("memory: dashboard KPIs (p95 64.0 MiB at 100% of limit, 1 OOM), OOM filter, request detail with fatal message and memory bar");
 
+// SQL and I/O (extension sample sent by run.mjs)
+const SQLAPP = `e2e-sql${SUFFIX}`;
+await page.waitForFunction((a) => [...document.querySelectorAll('[data-testid="app-select"] option')].some((o) => o.value === a), SQLAPP);
+await page.click('nav a[href="/"]');
+await page.selectOption('[data-testid="app-select"]', SQLAPP);
+await page.waitForFunction(() => document.querySelector('[data-testid="kpi-n-1-suspects"] .val')?.textContent === "1");
+assert.match(await page.textContent('[data-testid="kpi-sql-queries"]'), /9/);
+await page.waitForSelector('[data-testid="top-sql"] tbody tr');
+await page.waitForSelector('[data-testid="top-http"] tbody tr');
+await page.screenshot({ path: "../e2e-artifacts/dashboard-sql-io.png" });
+await page.click('nav a[href="/queries"]');
+await page.waitForFunction(() => document.querySelectorAll('[data-testid="sql-table"] tbody tr').length === 4);
+await page.check('[data-testid="sql-n1"]');
+await page.waitForFunction(() => document.querySelectorAll('[data-testid="sql-table"] tbody tr').length === 1);
+await page.screenshot({ path: "../e2e-artifacts/queries.png" });
+await page.click('[data-testid="sql-table"] tbody tr a');
+await page.waitForSelector('[data-testid="sql-summary"]');
+assert.match(await page.textContent('[data-testid="sql-summary"]'), /6.*calls in.*1.*requests.*N\+1 in 1 requests \(max 6/s);
+assert.match(await page.textContent('[data-testid="sql-callers"]'), /\{main\}.*8.*6/s);
+step("sql: dashboard KPIs and panels, Queries list with N+1 filter, statement detail with callers");
+await page.click('nav a[href="/io"]');
+await page.waitForFunction(() => document.querySelectorAll('[data-testid="io-table"] tbody tr').length === 4);
+assert.match(await page.textContent('[data-testid="io-table"]'), /127\.0\.0\.1:1\/refused/);
+await page.click('[data-testid="tab-file"]');
+await page.waitForFunction(() => document.querySelector('[data-testid="io-table"] tbody')?.textContent?.includes("/tmp/pp_stream_io_10104"));
+assert.match(await page.textContent('[data-testid="io-functions"]'), /curl_exec.*file_put_contents/s);
+await page.screenshot({ path: "../e2e-artifacts/io.png" });
+await page.click('nav a[href="/requests"]');
+await page.waitForFunction(() => document.querySelector('[data-testid="sql-cell"]')?.textContent?.includes("9"));
+await page.locator('[data-testid="req-table"] tbody tr a').first().click();
+await page.waitForSelector('[data-testid="req-sql"] [data-testid="n1-chip"]');
+assert.match(await page.textContent('[data-testid="req-io"]'), /6 operations.*1 failed.*6 B read.*5 B written/s);
+assert.match(await page.textContent('[data-testid="req-io-paths"]'), /127\.0\.0\.1:18091\/a/);
+await page.screenshot({ path: "../e2e-artifacts/request-sql-io.png", fullPage: true });
+step("io: external HTTP and files tabs, per-function totals, request detail with SQL (N+1 chip) and I/O panels");
+
 // Time categories and class graph, on the app that spans every category
 const CAT = `e2e-cat${SUFFIX}`;
 await page.waitForFunction((a) => [...document.querySelectorAll('[data-testid="app-select"] option')].some((o) => o.value === a), CAT);

@@ -192,6 +192,57 @@ assert.equal(memRd.errors.filter((e) => e.error_oom === 1).length, 1);
 assert.equal(memRd.errors.filter((e) => e.error_type === "E_ERROR").length, 2);
 ok("memory: extension sample over TCP -> peak/limit/rss stored, OOM 500 recognised (1 of 2 fatals), filters, sort by memory, route stats");
 
+// 4a2. SQL and I/O: the extension's sample (PDO + curl + files) over TCP
+const SQL_APP = `e2e-sql${SUFFIX}`;
+const sqlTs = Date.now();
+const sqlLines = readFileSync(new URL("./fixtures/sample-sql-io-request.ndjson", import.meta.url), "utf8").trim().split("\n").map((l) =>
+  JSON.stringify({ ...JSON.parse(l), app: SQL_APP, ts_ms: sqlTs }));
+await new Promise((res, rej) => {
+  const sock = net.connect(Number(TCP[1]), TCP[0], () => sock.end(sqlLines.join("\n") + "\n", res));
+  sock.on("error", rej);
+});
+const sq = `app=${encodeURIComponent(SQL_APP)}&range=15m`;
+const sov = await until("sql/io request", async () => {
+  const o = await get(`/overview?${sq}`);
+  return o.kpi.requests === 1 && o.kpi.sql_calls > 0 ? o : null;
+});
+assert.deepEqual([sov.kpi.sql_calls, sov.kpi.sql_time_ns, sov.kpi.sql_requests, sov.kpi.n1_requests], [9, 224768, 1, 1]);
+assert.deepEqual([sov.kpi.io_calls, sov.kpi.io_errors, sov.kpi.io_time_ns, sov.kpi.io_requests], [6, 1, 3805503, 1]);
+const sqls = (await until("sql rows", async () => {
+  const r = await get(`/sql?${sq}`);
+  return r.queries.length === 4 ? r : null;
+})).queries;
+const ins = sqls.find((x) => x.kind === "execute");
+assert.deepEqual([ins.sql, ins.calls, ins.total_ns, ins.max_ns, ins.repeated_requests, ins.max_calls_per_request], ["INSERT INTO t VALUES (?, ?)", 6, 20837, 10193, 1, 6]);
+assert.equal(sqls[0].kind, "exec"); // heaviest first: CREATE TABLE 182272 ns
+assert.equal((await get(`/sql?${sq}&repeated=1`)).queries.length, 1);
+assert.equal((await get(`/sql?${sq}&kind=query`)).queries.length, 1);
+assert.equal((await get(`/sql?${sq}&q=create`)).queries.length, 1);
+const sd = await get(`/sql/detail?${sq}&sql=${encodeURIComponent("INSERT INTO t VALUES (?, ?)")}&kind=execute`);
+assert.deepEqual([sd.summary.calls, sd.summary.requests, sd.callers[0].function, sd.callers[0].line, sd.callers[0].count, sd.requests.length], [6, 1, "{main}", 8, 6, 1]);
+const io = await until("io rows", async () => {
+  const r = await get(`/io?${sq}&kind=http`);
+  return r.targets.length === 4 ? r : null;
+});
+assert.equal(io.targets[0].target, "http://127.0.0.1:18091/a");
+const refused = io.targets.find((x) => x.target.endsWith("/refused"));
+assert.deepEqual([refused.calls, refused.errors], [1, 1]);
+const curl = io.functions.find((x) => x.function === "curl_exec");
+assert.deepEqual([curl.calls, curl.errors, curl.time_ns, curl.bytes_read], [4, 1, 3648162, 6]);
+const files = (await get(`/io?${sq}&kind=file`)).targets;
+assert.deepEqual([files.length, files[0].target, files[0].calls, files[0].bytes_written], [1, "/tmp/pp_stream_io_10104", 2, 5]);
+const sqlReq = (await get(`/requests?${sq}`)).requests[0];
+assert.deepEqual([sqlReq.sql_calls, sqlReq.sql_time_ns, sqlReq.io_calls, sqlReq.io_time_ns], [9, 224768, 6, 3805503]);
+const sqlDetail = await get(`/requests/detail?rid=${encodeURIComponent(sqlReq.rid)}`);
+assert.deepEqual([sqlDetail.request.io_bytes_read, sqlDetail.request.io_bytes_written, sqlDetail.request.sql_messages, sqlDetail.request.io_messages], [6, 5, 1, 1]);
+assert.equal(sqlDetail.queries.length, 4);
+assert.equal(sqlDetail.queries.find((x) => x.kind === "prepare").rows, -1);
+assert.equal(sqlDetail.io.filter((x) => x.entry === "function").length, 3);
+assert.equal(sqlDetail.io.filter((x) => x.entry === "path").length, 5);
+const sqlBd = await get(`/breakdown?${sq}`);
+assert.ok(sqlBd.categories.find((c) => c.key === "db")?.self_ns > 0, "SQL frames are classed as db");
+ok("sql/io: extension sample over TCP -> 4 statements (N+1 flagged), callers, curl/file targets, per-function totals, request totals, SQL frames count as db");
+
 // 4b. where the time goes: one request spanning every category, plus the class graph
 const CAT_APP = `e2e-cat${SUFFIX}`;
 const catOut = JSON.parse(execFileSync("python3", ["../tools/send-sample.py", "--cat-fixture", "--suffix", SUFFIX, "--target", UDP], { encoding: "utf8" }));

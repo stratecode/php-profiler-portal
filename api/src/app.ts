@@ -87,8 +87,14 @@ export async function buildApp(cfg: Config, store: Store): Promise<App> {
               countIf(mem_peak_real_bytes > 0) AS mem_requests,
               maxIf(mem_peak_real_bytes / mem_limit_bytes, mem_limit_bytes > 0) AS mem_max_ratio,
               countIf(error_type != '') AS fatals,
-              countIf(error_oom = 1) AS ooms
+              countIf(error_oom = 1) AS ooms,
+              sum(sql_calls) AS x_sql_calls, sum(sql_time_ns) AS x_sql_time, countIf(sql_calls > 0) AS x_sql_requests,
+              sum(io_calls) AS x_io_calls, sum(io_errors) AS x_io_errors, sum(io_time_ns) AS x_io_time, countIf(io_calls > 0) AS x_io_requests
        FROM requests WHERE ${WHERE}`,
+      p,
+    );
+    const [n1] = await store.query<{ n1_requests: number }>(
+      `SELECT uniqExactIf(rid, repeated = 1) AS n1_requests FROM sql_queries WHERE ${WHERE}`,
       p,
     );
     const [recv] = await store.query<{ received: number; stacks: number }>(
@@ -111,7 +117,11 @@ export async function buildApp(cfg: Config, store: Store): Promise<App> {
       from: r.fromMs,
       to: r.toMs,
       step: r.step,
-      kpi: { ...kpi, datagrams_received: received, datagrams_lost: Math.max(0, expected - received), stacks: recv?.stacks ?? 0 },
+      kpi: {
+        ...kpi,
+        sql_calls: kpi?.x_sql_calls ?? 0, sql_time_ns: kpi?.x_sql_time ?? 0, sql_requests: kpi?.x_sql_requests ?? 0,
+        io_calls: kpi?.x_io_calls ?? 0, io_errors: kpi?.x_io_errors ?? 0, io_time_ns: kpi?.x_io_time ?? 0, io_requests: kpi?.x_io_requests ?? 0,
+        n1_requests: n1?.n1_requests ?? 0, datagrams_received: received, datagrams_lost: Math.max(0, expected - received), stacks: recv?.stacks ?? 0 },
       series: filled,
     };
   });
@@ -155,7 +165,7 @@ export async function buildApp(cfg: Config, store: Store): Promise<App> {
       const [total] = await store.query<{ n: number }>(`SELECT count() AS n FROM requests WHERE ${cond}`, params);
       const rows = await store.query<Record<string, unknown> & { rid: string }>(
         `SELECT ts, app, host, pid, req, rid, wall_ns, datagrams, http_method, http_path, http_route_key, http_status,
-                mem_peak_real_bytes, mem_limit_bytes, error_type, error_oom
+                mem_peak_real_bytes, mem_limit_bytes, error_type, error_oom, sql_calls, sql_time_ns, io_calls, io_time_ns
          FROM requests WHERE ${cond}
          ORDER BY ${sort} DESC LIMIT {limit:UInt32} OFFSET {offset:UInt32}`,
         params,
@@ -181,7 +191,8 @@ export async function buildApp(cfg: Config, store: Store): Promise<App> {
       `SELECT ts, app, host, pid, req, rid, wall_ns, datagrams, http_method, http_path, http_route, http_route_key,
               http_status, http_bytes, http_host, http_query, http_query_keys, http_headers,
               mem_peak_bytes, mem_peak_real_bytes, mem_usage_bytes, mem_limit_bytes, mem_rss_bytes,
-              error_type, error_message, error_file, error_line, error_oom
+              error_type, error_message, error_file, error_line, error_oom,
+              sql_calls, sql_time_ns, sql_messages, io_calls, io_errors, io_time_ns, io_bytes_read, io_bytes_written, io_messages
        FROM requests WHERE rid = {rid:String} LIMIT 1`,
       { rid },
     );
@@ -197,6 +208,14 @@ export async function buildApp(cfg: Config, store: Store): Promise<App> {
     return {
       request: meta ?? null,
       datagrams_received: recv?.received ?? 0,
+      queries: await store.query(
+        `SELECT kind, sql, calls, errors, total_ns, max_ns, rows, repeated, callers FROM sql_queries WHERE rid = {rid:String} ORDER BY total_ns DESC LIMIT 500`,
+        { rid },
+      ),
+      io: await store.query(
+        `SELECT entry, kind, fn, path, calls, errors, time_ns, bytes_read, bytes_written FROM io_ops WHERE rid = {rid:String} ORDER BY entry, time_ns DESC LIMIT 500`,
+        { rid },
+      ),
       total_ns: rows.reduce((a, r) => a + r.ns, 0),
       flame: buildFlame(rows, 0.0002),
       functions: functionStats(rows).slice(0, 200),
@@ -282,6 +301,148 @@ export async function buildApp(cfg: Config, store: Store): Promise<App> {
     return classGraph(rows);
   });
 
+  // --- SQL queries and I/O (from the extension's `sql` and `io` messages) -----
+  server.get(
+    "/api/sql",
+    {
+      schema: {
+        querystring: {
+          type: "object",
+          properties: {
+            ...RANGE_QS,
+            sort: { type: "string", enum: ["total_ns", "calls", "max_ns", "avg_ns", "errors", "requests", "repeated"] },
+            kind: { type: "string", enum: ["", "exec", "prepare", "execute", "query"] },
+            repeated: { type: "string", enum: ["", "1"] },
+            q: { type: "string", maxLength: 200 },
+            limit: { type: "integer", minimum: 1, maximum: 500, default: 100 },
+          },
+        },
+      },
+    },
+    async (req) => {
+      const q = req.query as Q & { sort?: string; limit?: number; kind?: string; repeated?: string };
+      const { p } = win(q);
+      const sort = { total_ns: "x_total", calls: "x_calls", max_ns: "x_max", avg_ns: "x_avg", errors: "x_errors", requests: "x_requests", repeated: "x_repeated" }[q.sort ?? ""] ?? "x_total";
+      const rows = await store.query<Record<string, number | string>>(
+        `SELECT sql AS x_sql, kind AS x_kind, sum(calls) AS x_calls, sum(total_ns) AS x_total, max(max_ns) AS x_max,
+                x_total / x_calls AS x_avg, sum(errors) AS x_errors, uniqExact(rid) AS x_requests,
+                uniqExactIf(rid, repeated = 1) AS x_repeated, max(calls) AS x_max_calls, max(ts) AS x_last
+         FROM sql_queries
+         WHERE ${WHERE} AND ({kind:String} = '' OR kind = {kind:String})
+           AND ({q:String} = '' OR positionCaseInsensitive(sql, {q:String}) > 0)
+         GROUP BY x_sql, x_kind
+         HAVING ({rep:String} = '' OR x_repeated > 0)
+         ORDER BY ${sort} DESC, x_total DESC LIMIT {limit:UInt32}`,
+        { ...p, kind: q.kind ?? "", q: q.q ?? "", rep: q.repeated ?? "", limit: q.limit ?? 100 },
+      );
+      return {
+        queries: rows.map((r) => ({
+          sql: r.x_sql, kind: r.x_kind, calls: r.x_calls, total_ns: r.x_total, max_ns: r.x_max, avg_ns: r.x_avg,
+          errors: r.x_errors, requests: r.x_requests, repeated_requests: r.x_repeated,
+          max_calls_per_request: r.x_max_calls, last_seen: r.x_last,
+        })),
+      };
+    },
+  );
+
+  server.get(
+    "/api/sql/detail",
+    { schema: { querystring: { type: "object", required: ["sql"], properties: { ...RANGE_QS, sql: { type: "string", maxLength: 20000 }, kind: { type: "string", maxLength: 16 } } } } },
+    async (req) => {
+      const q = req.query as Q & { sql: string; kind?: string };
+      const { p } = win(q);
+      const params = { ...p, sql: q.sql, kind: q.kind ?? "" };
+      const cond = `${WHERE} AND sql = {sql:String} AND ({kind:String} = '' OR kind = {kind:String})`;
+      const [sumRow] = await store.query<Record<string, number>>(
+        `SELECT sum(calls) AS x_calls, sum(total_ns) AS x_total, max(max_ns) AS x_max, sum(errors) AS x_errors,
+                uniqExact(rid) AS x_requests, uniqExactIf(rid, repeated = 1) AS x_repeated, max(calls) AS x_max_calls
+         FROM sql_queries WHERE ${cond}`,
+        params,
+      );
+      const callerRows = await store.query<{ callers: string }>(`SELECT callers FROM sql_queries WHERE ${cond} ORDER BY total_ns DESC LIMIT 2000`, params);
+      const callers = new Map<string, { function: string; line: number; count: number }>();
+      for (const r of callerRows) {
+        try {
+          for (const c of JSON.parse(r.callers) as { function: string; line: number; count: number }[]) {
+            const k = `${c.function}:${c.line}`;
+            const e = callers.get(k) ?? { function: c.function, line: c.line, count: 0 };
+            e.count += Number(c.count) || 0;
+            callers.set(k, e);
+          }
+        } catch {
+          /* a malformed callers field is skipped */
+        }
+      }
+      const reqRows = await store.query<Record<string, string | number>>(
+        `SELECT s.rid AS x_rid, s.ts AS x_ts, s.calls AS x_calls, s.total_ns AS x_total, s.max_ns AS x_max, s.repeated AS x_repeated,
+                r.http_method AS x_method, r.http_path AS x_path, r.http_status AS x_status
+         FROM sql_queries AS s LEFT JOIN requests AS r ON s.rid = r.rid
+         WHERE s.ts >= {from:DateTime64(3)} AND s.ts <= {to:DateTime64(3)} AND ({app:String} = '' OR s.app = {app:String})
+           AND s.sql = {sql:String} AND ({kind:String} = '' OR s.kind = {kind:String})
+         ORDER BY x_total DESC LIMIT 15`,
+        params,
+      );
+      const requests = reqRows.map((r) => ({
+        rid: r.x_rid, ts: r.x_ts, calls: r.x_calls, total_ns: r.x_total, max_ns: r.x_max, repeated: r.x_repeated,
+        http_method: r.x_method, http_path: r.x_path, http_status: r.x_status,
+      }));
+      const summary = {
+        calls: sumRow?.x_calls ?? 0, total_ns: sumRow?.x_total ?? 0, max_ns: sumRow?.x_max ?? 0, errors: sumRow?.x_errors ?? 0,
+        requests: sumRow?.x_requests ?? 0, repeated_requests: sumRow?.x_repeated ?? 0, max_calls_per_request: sumRow?.x_max_calls ?? 0,
+      };
+      return { summary, callers: [...callers.values()].sort((a, b) => b.count - a.count).slice(0, 20), requests };
+    },
+  );
+
+  server.get(
+    "/api/io",
+    {
+      schema: {
+        querystring: {
+          type: "object",
+          properties: {
+            ...RANGE_QS,
+            kind: { type: "string", enum: ["file", "http"] },
+            sort: { type: "string", enum: ["time_ns", "calls", "errors", "bytes_read", "bytes_written", "requests"] },
+            q: { type: "string", maxLength: 200 },
+            limit: { type: "integer", minimum: 1, maximum: 500, default: 100 },
+          },
+        },
+      },
+    },
+    async (req) => {
+      const q = req.query as Q & { kind?: string; sort?: string; limit?: number };
+      const { p } = win(q);
+      const sort = { time_ns: "x_time", calls: "x_calls", errors: "x_errors", bytes_read: "x_read", bytes_written: "x_written", requests: "x_requests" }[q.sort ?? ""] ?? "x_time";
+      const rows = await store.query<Record<string, number | string>>(
+        `SELECT target AS x_target, any(kind) AS x_kind, sum(calls) AS x_calls, sum(errors) AS x_errors, sum(time_ns) AS x_time,
+                x_time / x_calls AS x_avg, max(time_ns / calls) AS x_worst, sum(bytes_read) AS x_read, sum(bytes_written) AS x_written,
+                uniqExact(rid) AS x_requests, max(ts) AS x_last
+         FROM io_ops
+         WHERE ${WHERE} AND entry = 'path' AND ({kind:String} = '' OR kind = {kind:String})
+           AND ({q:String} = '' OR positionCaseInsensitive(path, {q:String}) > 0)
+         GROUP BY x_target ORDER BY ${sort} DESC, x_time DESC LIMIT {limit:UInt32}`,
+        { ...p, kind: q.kind ?? "", q: q.q ?? "", limit: q.limit ?? 100 },
+      );
+      const fns = await store.query<Record<string, number | string>>(
+        `SELECT fn AS x_fn, sum(calls) AS x_calls, sum(errors) AS x_errors, sum(time_ns) AS x_time,
+                sum(bytes_read) AS x_read, sum(bytes_written) AS x_written, uniqExact(rid) AS x_requests
+         FROM io_ops WHERE ${WHERE} AND entry = 'function' GROUP BY x_fn ORDER BY x_time DESC LIMIT 50`,
+        p,
+      );
+      return {
+        targets: rows.map((r) => ({
+          target: r.x_target, kind: r.x_kind, calls: r.x_calls, errors: r.x_errors, time_ns: r.x_time, avg_ns: r.x_avg,
+          worst_ns: r.x_worst, bytes_read: r.x_read, bytes_written: r.x_written, requests: r.x_requests, last_seen: r.x_last,
+        })),
+        functions: fns.map((r) => ({
+          function: r.x_fn, calls: r.x_calls, errors: r.x_errors, time_ns: r.x_time, bytes_read: r.x_read,
+          bytes_written: r.x_written, requests: r.x_requests,
+        })),
+      };
+    },
+  );
+
   // --- routes: the same HTTP call grouped over time ------------------------
   const HTTP = `http_method != ''`;
 
@@ -317,7 +478,8 @@ export async function buildApp(cfg: Config, store: Store): Promise<App> {
                 countIf(http_route != '') AS x_with_template,
                 quantileIf(0.95)(mem_peak_real_bytes, mem_peak_real_bytes > 0) AS x_mem_p95,
                 max(mem_peak_real_bytes) AS x_mem_max,
-                countIf(error_oom = 1) AS x_ooms
+                countIf(error_oom = 1) AS x_ooms,
+                avgIf(sql_calls, sql_calls > 0) AS x_sql_avg, max(sql_calls) AS x_sql_max
          FROM requests
          WHERE ${WHERE} AND ${HTTP} AND ({method:String} = '' OR http_method = {method:String})
            AND ({q:String} = '' OR positionCaseInsensitive(http_route_key, {q:String}) > 0)
@@ -330,7 +492,7 @@ export async function buildApp(cfg: Config, store: Store): Promise<App> {
           p50_ns: r.x_p50, p95_ns: r.x_p95, p99_ns: r.x_p99, total_ns: r.x_total,
           errors_5xx: r.x_5xx, errors_4xx: r.x_4xx, error_rate: r.x_rate,
           avg_bytes: r.x_bytes, last_seen: r.x_last,
-          mem_p95_bytes: r.x_mem_p95, mem_max_bytes: r.x_mem_max, ooms: r.x_ooms,
+          mem_p95_bytes: r.x_mem_p95, mem_max_bytes: r.x_mem_max, ooms: r.x_ooms, sql_avg_calls: r.x_sql_avg, sql_max_calls: r.x_sql_max,
           // false when the grouping key came from path normalisation instead of the app's template
           from_template: Number(r.x_with_template) === Number(r.x_requests),
         })),

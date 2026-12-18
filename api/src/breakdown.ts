@@ -18,7 +18,7 @@ export const CATEGORIES: Category[] = [
   {
     key: "db",
     label: "Database & cache",
-    re: "^(pdo::|pdostatement::|mysqli::|mysqli_|mysqli_stmt::|pg_|oci_|sqlsrv_|sqlite3::|sqlite3stmt::|redis::|memcached::|memcache::|mongodb.)",
+    re: "^(sql( prepare)?: |pdo::|pdostatement::|mysqli::|mysqli_|mysqli_stmt::|pg_|oci_|sqlsrv_|sqlite3::|sqlite3stmt::|redis::|memcached::|memcache::|mongodb.)",
   },
   {
     key: "http",
@@ -99,6 +99,7 @@ export function summarize(rows: CategoryRow[], topN = 5): Breakdown {
 export function classOf(frame: string): string {
   if (frame === "{main}") return "{main}";
   if (/^(compile: |(include|require)(_once)?\()/i.test(frame)) return "(includes)";
+  if (/^sql( prepare)?: /i.test(frame)) return "(SQL statements)"; // the extension names statements `SQL: SELECT …`
   const i = frame.indexOf("::");
   if (i > 0) return frame.slice(0, i);
   // Built-ins that wait on the outside world (curl_exec, fopen, usleep…) stay visible as their own node.
