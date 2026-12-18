@@ -54,6 +54,14 @@ describe("api", () => {
     expect((await app.server.inject("/api/breakdown/routes?limit=0")).statusCode).toBe(400);
     expect((await app.server.inject("/api/breakdown/routes")).json()).toEqual({ routes: [] });
   });
+  it("filters requests by fatal kind through a bound parameter and rejects unknown kinds", async () => {
+    calls.length = 0;
+    expect((await app.server.inject("/api/requests?error=oom&sort=mem")).statusCode).toBe(200);
+    expect(calls[0]!.params.err).toBe("oom");
+    expect(calls.at(-1)!.sql).toContain("ORDER BY mem_peak_real_bytes DESC");
+    expect((await app.server.inject("/api/requests?error=x")).statusCode).toBe(400);
+    expect((await app.server.inject("/api/requests?sort=evil")).statusCode).toBe(400);
+  });
   it("overview fills empty buckets", async () => {
     const r = (await app.server.inject("/api/overview?range=15m")).json();
     expect(r.series.length).toBeGreaterThan(10);

@@ -32,3 +32,11 @@ export function statusClass(status: number | undefined): "ok" | "redirect" | "cl
   if (!status) return "none";
   return status >= 500 ? "server" : status >= 400 ? "client" : status >= 300 ? "redirect" : "ok";
 }
+
+export function fmtBytes(b: number): string {
+  if (!Number.isFinite(b) || b <= 0) return "–";
+  if (b >= 1 << 30) return (b / (1 << 30)).toFixed(2) + " GiB";
+  if (b >= 1 << 20) return (b / (1 << 20)).toFixed(1) + " MiB";
+  if (b >= 1 << 10) return (b / (1 << 10)).toFixed(1) + " KiB";
+  return Math.round(b) + " B";
+}

@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { RouterLink } from "vue-router";
 import type { RouteRow } from "../api";
-import { fmtInt, fmtNs, fmtPct } from "../format";
+import { fmtBytes, fmtInt, fmtNs, fmtPct } from "../format";
 
 defineProps<{ rows: RouteRow[] }>();
 </script>
 <template>
   <table data-testid="routes-table">
-    <thead><tr><th>Call</th><th class="num">Requests</th><th class="num">p50</th><th class="num">p95</th><th class="num">p99</th><th class="num">5xx</th><th class="num">4xx</th><th class="num">Avg size</th></tr></thead>
+    <thead><tr><th>Call</th><th class="num">Requests</th><th class="num">p50</th><th class="num">p95</th><th class="num">p99</th><th class="num">5xx</th><th class="num">4xx</th><th class="num">Mem p95</th><th class="num">OOM</th><th class="num">Avg size</th></tr></thead>
     <tbody>
       <tr v-for="r in rows" :key="r.method + r.route">
         <td class="mono wrap">
@@ -18,9 +18,11 @@ defineProps<{ rows: RouteRow[] }>();
         <td class="num">{{ fmtNs(r.p50_ns) }}</td><td class="num">{{ fmtNs(r.p95_ns) }}</td><td class="num">{{ fmtNs(r.p99_ns) }}</td>
         <td class="num" :class="{ err: r.errors_5xx > 0 }">{{ r.errors_5xx ? `${fmtInt(r.errors_5xx)} (${fmtPct(r.error_rate)})` : "0" }}</td>
         <td class="num">{{ fmtInt(r.errors_4xx) }}</td>
+        <td class="num" :title="`max ${fmtBytes(r.mem_max_bytes)}`">{{ fmtBytes(r.mem_p95_bytes) }}</td>
+        <td class="num" :class="{ err: r.ooms > 0 }">{{ r.ooms ? fmtInt(r.ooms) : "0" }}</td>
         <td class="num muted">{{ r.avg_bytes ? Math.round(r.avg_bytes) + " B" : "–" }}</td>
       </tr>
-      <tr v-if="!rows.length"><td colspan="8" class="empty">No HTTP requests in this range.</td></tr>
+      <tr v-if="!rows.length"><td colspan="10" class="empty">No HTTP requests in this range.</td></tr>
     </tbody>
   </table>
 </template>

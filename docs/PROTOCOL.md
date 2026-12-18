@@ -72,6 +72,30 @@ Privacy: the extension never sends `authorization`, `cookie`, `set-cookie`, `x-a
 headers, and strips its own trigger parameter. The portal **stores whatever it receives**, so keep the
 `http_headers` / `http_query` allowlists in the extension tight. The portal binds to `127.0.0.1` only.
 
+### `mem` and `error` blocks
+
+`mem` is sent with every request (integers, bytes); `error` only when the request ended in a fatal
+(`E_ERROR`, `E_CORE_ERROR`, `E_COMPILE_ERROR`). Both are optional for older producers: missing data is stored as 0 / empty.
+
+```json
+"mem":{"peak_bytes":34227728,"peak_real_bytes":67108864,"usage_bytes":34220152,"limit_bytes":67108864,"rss_bytes":70176768},
+"error":{"type":"E_ERROR","message":"Allowed memory size of 67108864 bytes exhausted (tried to allocate 2097152 bytes)","file":"/app/r.php","line":6}
+```
+
+| Field | Stored as | Meaning |
+|---|---|---|
+| `mem.peak_bytes` | `mem_peak_bytes` | `memory_get_peak_usage(false)`: bytes actually used. |
+| `mem.peak_real_bytes` | `mem_peak_real_bytes` | `memory_get_peak_usage(true)`: what `memory_limit` is checked against. This is the value the portal charts and compares with the limit. In a long-lived worker it can carry over a bigger earlier request. |
+| `mem.usage_bytes` | `mem_usage_bytes` | At the end of the request. |
+| `mem.limit_bytes` | `mem_limit_bytes` | `memory_limit`; `-1` = unlimited, `0` = not reported. |
+| `mem.rss_bytes` | `mem_rss_bytes` | Linux only; `0` when unknown. |
+| `error.type`, `file`, `line` | `error_type`, `error_file`, `error_line` | |
+| `error.message` | `error_message` | Truncated to 512 bytes. |
+| – | `error_oom` | `1` when the message starts with `Allowed memory size of`, set by the portal. An uncaught exception is also an `E_ERROR` but not an OOM. |
+
+A kernel OOM-killer `SIGKILL` leaves no PHP error: it can only be noticed as a missing request. When the datagram
+would not fit, the extension drops `http` first and then `error`, never `mem`.
+
 ## Request identity and loss accounting
 
 * `rid = host:pid:req:ts_ms` identifies one request (the portal builds it in Vector).
@@ -83,6 +107,6 @@ headers, and strips its own trigger parameter. The portal **stores whatever it r
 
 ## Not yet in the protocol
 
-The extension also records memory, GC, SQL and I/O data and can write cachegrind/speedscope files. These
+The extension also records GC, SQL and I/O data and can write cachegrind/speedscope files. These
 are not sent over UDP yet. New message types will be added under new `type` values (see
 [ROADMAP](ROADMAP.md)); old portals ignore them.

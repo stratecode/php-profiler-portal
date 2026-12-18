@@ -67,7 +67,13 @@ export async function buildApp(cfg: Config, store: Store): Promise<App> {
               sum(datagrams) AS datagrams_expected,
               countIf(http_method != '') AS http_requests,
               countIf(http_status >= 500) AS errors_5xx,
-              countIf(http_status >= 400 AND http_status < 500) AS errors_4xx
+              countIf(http_status >= 400 AND http_status < 500) AS errors_4xx,
+              quantileIf(0.95)(mem_peak_real_bytes, mem_peak_real_bytes > 0) AS mem_p95_bytes,
+              max(mem_peak_real_bytes) AS mem_max_bytes,
+              countIf(mem_peak_real_bytes > 0) AS mem_requests,
+              maxIf(mem_peak_real_bytes / mem_limit_bytes, mem_limit_bytes > 0) AS mem_max_ratio,
+              countIf(error_type != '') AS fatals,
+              countIf(error_oom = 1) AS ooms
        FROM requests WHERE ${WHERE}`,
       p,
     );
@@ -75,15 +81,16 @@ export async function buildApp(cfg: Config, store: Store): Promise<App> {
       `SELECT uniqExact(dgram) AS received, count() AS stacks FROM stack_samples WHERE ${WHERE}`,
       p,
     );
-    const series = await store.query<{ t: number; requests: number; p50_ns: number; p95_ns: number; p99_ns: number; errors: number }>(
+    const series = await store.query<{ t: number; requests: number; p50_ns: number; p95_ns: number; p99_ns: number; errors: number; mem_p95_bytes: number; ooms: number }>(
       `SELECT intDiv(toUnixTimestamp(ts), {step:UInt32}) * {step:UInt32} AS t, count() AS requests,
               quantile(0.5)(wall_ns) AS p50_ns, quantile(0.95)(wall_ns) AS p95_ns, quantile(0.99)(wall_ns) AS p99_ns,
-              countIf(http_status >= 500) AS errors
+              countIf(http_status >= 500) AS errors,
+              quantileIf(0.95)(mem_peak_real_bytes, mem_peak_real_bytes > 0) AS mem_p95_bytes, countIf(error_oom = 1) AS ooms
        FROM requests WHERE ${WHERE} GROUP BY t ORDER BY t`,
       { ...p, step: r.step },
     );
     const byT = new Map(series.map((s) => [Number(s.t), s]));
-    const filled = buckets(r).map((t) => byT.get(t) ?? { t, requests: 0, p50_ns: 0, p95_ns: 0, p99_ns: 0, errors: 0 });
+    const filled = buckets(r).map((t) => byT.get(t) ?? { t, requests: 0, p50_ns: 0, p95_ns: 0, p99_ns: 0, errors: 0, mem_p95_bytes: 0, ooms: 0 });
     const expected = kpi?.datagrams_expected ?? 0;
     const received = recv?.received ?? 0;
     return {
@@ -103,13 +110,14 @@ export async function buildApp(cfg: Config, store: Store): Promise<App> {
           type: "object",
           properties: {
             ...RANGE_QS,
-            sort: { type: "string", enum: ["ts", "wall_ns"] },
+            sort: { type: "string", enum: ["ts", "wall_ns", "mem"] },
             limit: { type: "integer", minimum: 1, maximum: 200, default: 50 },
             offset: { type: "integer", minimum: 0, default: 0 },
             min_ms: { type: "number", minimum: 0, default: 0 },
             method: { type: "string", maxLength: 16 },
             status: { type: "string", pattern: "^([1-5]xx|[1-5][0-9][0-9])$" },
             route: { type: "string", maxLength: 1000 },
+            error: { type: "string", enum: ["", "fatal", "oom"] },
           },
         },
       },
@@ -117,21 +125,23 @@ export async function buildApp(cfg: Config, store: Store): Promise<App> {
     async (req) => {
       const q = req.query as Q & { sort?: string; limit?: number; offset?: number; min_ms?: number };
       const { p } = win(q);
-      const sort = q.sort === "wall_ns" ? "wall_ns" : "ts";
+      const sort = q.sort === "wall_ns" ? "wall_ns" : q.sort === "mem" ? "mem_peak_real_bytes" : "ts";
       const st = q.status ?? "";
       const params = {
         ...p, limit: q.limit ?? 50, offset: q.offset ?? 0, min_ns: Math.round((q.min_ms ?? 0) * 1e6),
-        method: q.method ?? "", route: q.route ?? "",
+        method: q.method ?? "", route: q.route ?? "", err: q.error ?? "",
         st_lo: st.endsWith("xx") ? Number(st[0]) * 100 : Number(st || 0),
         st_hi: st.endsWith("xx") ? Number(st[0]) * 100 + 99 : Number(st || 0),
       };
       const cond = `${WHERE} AND wall_ns >= {min_ns:UInt64}
         AND ({method:String} = '' OR http_method = {method:String})
         AND ({route:String} = '' OR http_route_key = {route:String})
+        AND ({err:String} = '' OR ({err:String} = 'fatal' AND error_type != '') OR ({err:String} = 'oom' AND error_oom = 1))
         AND ({st_lo:UInt16} = 0 OR (http_status >= {st_lo:UInt16} AND http_status <= {st_hi:UInt16}))`;
       const [total] = await store.query<{ n: number }>(`SELECT count() AS n FROM requests WHERE ${cond}`, params);
       const rows = await store.query<Record<string, unknown> & { rid: string }>(
-        `SELECT ts, app, host, pid, req, rid, wall_ns, datagrams, http_method, http_path, http_route_key, http_status
+        `SELECT ts, app, host, pid, req, rid, wall_ns, datagrams, http_method, http_path, http_route_key, http_status,
+                mem_peak_real_bytes, mem_limit_bytes, error_type, error_oom
          FROM requests WHERE ${cond}
          ORDER BY ${sort} DESC LIMIT {limit:UInt32} OFFSET {offset:UInt32}`,
         params,
@@ -155,7 +165,9 @@ export async function buildApp(cfg: Config, store: Store): Promise<App> {
     const { rid } = req.query as { rid: string };
     const [meta] = await store.query(
       `SELECT ts, app, host, pid, req, rid, wall_ns, datagrams, http_method, http_path, http_route, http_route_key,
-              http_status, http_bytes, http_host, http_query, http_query_keys, http_headers
+              http_status, http_bytes, http_host, http_query, http_query_keys, http_headers,
+              mem_peak_bytes, mem_peak_real_bytes, mem_usage_bytes, mem_limit_bytes, mem_rss_bytes,
+              error_type, error_message, error_file, error_line, error_oom
        FROM requests WHERE rid = {rid:String} LIMIT 1`,
       { rid },
     );
@@ -288,7 +300,10 @@ export async function buildApp(cfg: Config, store: Store): Promise<App> {
                 x_5xx / x_requests AS x_rate,
                 avgIf(http_bytes, http_bytes > 0) AS x_bytes,
                 max(ts) AS x_last,
-                countIf(http_route != '') AS x_with_template
+                countIf(http_route != '') AS x_with_template,
+                quantileIf(0.95)(mem_peak_real_bytes, mem_peak_real_bytes > 0) AS x_mem_p95,
+                max(mem_peak_real_bytes) AS x_mem_max,
+                countIf(error_oom = 1) AS x_ooms
          FROM requests
          WHERE ${WHERE} AND ${HTTP} AND ({method:String} = '' OR http_method = {method:String})
            AND ({q:String} = '' OR positionCaseInsensitive(http_route_key, {q:String}) > 0)
@@ -301,6 +316,7 @@ export async function buildApp(cfg: Config, store: Store): Promise<App> {
           p50_ns: r.x_p50, p95_ns: r.x_p95, p99_ns: r.x_p99, total_ns: r.x_total,
           errors_5xx: r.x_5xx, errors_4xx: r.x_4xx, error_rate: r.x_rate,
           avg_bytes: r.x_bytes, last_seen: r.x_last,
+          mem_p95_bytes: r.x_mem_p95, mem_max_bytes: r.x_mem_max, ooms: r.x_ooms,
           // false when the grouping key came from path normalisation instead of the app's template
           from_template: Number(r.x_with_template) === Number(r.x_requests),
         })),
@@ -324,20 +340,27 @@ export async function buildApp(cfg: Config, store: Store): Promise<App> {
       const { r, p } = win(q);
       const params = { ...p, route: q.route, method: q.method ?? "" };
       const cond = `${WHERE} AND http_route_key = {route:String} AND ({method:String} = '' OR http_method = {method:String})`;
-      const series = await store.query<{ t: number; requests: number; p50_ns: number; p95_ns: number; errors: number; client_errors: number }>(
+      const series = await store.query<{ t: number; requests: number; p50_ns: number; p95_ns: number; errors: number; client_errors: number; mem_p95_bytes: number }>(
         `SELECT intDiv(toUnixTimestamp(ts), {step:UInt32}) * {step:UInt32} AS t, count() AS requests,
                 quantile(0.5)(wall_ns) AS p50_ns, quantile(0.95)(wall_ns) AS p95_ns,
-                countIf(http_status >= 500) AS errors, countIf(http_status >= 400 AND http_status < 500) AS client_errors
+                countIf(http_status >= 500) AS errors, countIf(http_status >= 400 AND http_status < 500) AS client_errors,
+                quantileIf(0.95)(mem_peak_real_bytes, mem_peak_real_bytes > 0) AS mem_p95_bytes
          FROM requests WHERE ${cond} GROUP BY t ORDER BY t`,
         { ...params, step: r.step },
       );
       const byT = new Map(series.map((s) => [Number(s.t), s]));
-      const filled = buckets(r).map((t) => byT.get(t) ?? { t, requests: 0, p50_ns: 0, p95_ns: 0, errors: 0, client_errors: 0 });
+      const filled = buckets(r).map((t) => byT.get(t) ?? { t, requests: 0, p50_ns: 0, p95_ns: 0, errors: 0, client_errors: 0, mem_p95_bytes: 0 });
       const [summary] = await store.query<Record<string, number>>(
         `SELECT count() AS requests, quantile(0.5)(wall_ns) AS p50_ns, quantile(0.95)(wall_ns) AS p95_ns,
                 quantile(0.99)(wall_ns) AS p99_ns, max(wall_ns) AS max_ns, sum(wall_ns) AS total_ns,
                 countIf(http_status >= 500) AS errors_5xx, countIf(http_status >= 400 AND http_status < 500) AS errors_4xx,
-                avgIf(http_bytes, http_bytes > 0) AS avg_bytes
+                avgIf(http_bytes, http_bytes > 0) AS avg_bytes,
+                quantileIf(0.95)(mem_peak_real_bytes, mem_peak_real_bytes > 0) AS mem_p95_bytes,
+                max(mem_peak_real_bytes) AS mem_max_bytes,
+                countIf(mem_peak_real_bytes > 0) AS mem_requests,
+                maxIf(mem_peak_real_bytes / mem_limit_bytes, mem_limit_bytes > 0) AS mem_max_ratio,
+                countIf(error_type != '') AS fatals,
+                countIf(error_oom = 1) AS ooms
          FROM requests WHERE ${cond}`,
         params,
       );
@@ -362,7 +385,8 @@ export async function buildApp(cfg: Config, store: Store): Promise<App> {
         params,
       );
       const errors = await store.query(
-        `SELECT rid, ts, wall_ns, http_status AS status, http_path AS path FROM requests WHERE ${cond} AND http_status >= 500
+        `SELECT rid, ts, wall_ns, http_status AS status, http_path AS path, error_type, error_oom, error_message
+         FROM requests WHERE ${cond} AND http_status >= 500
          ORDER BY ts DESC LIMIT 10`,
         params,
       );

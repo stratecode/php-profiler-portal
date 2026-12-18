@@ -63,6 +63,26 @@ assert.match(await page.textContent('[data-testid="http-meta"]'), /500.*GET.*\/o
 await page.screenshot({ path: "../e2e-artifacts/request-http.png" });
 step("requests filtered by 5xx -> request detail shows the HTTP block");
 
+// Memory and out-of-memory fatals (extension sample sent by run.mjs)
+const MEM = `e2e-mem${SUFFIX}`;
+await page.waitForFunction((a) => [...document.querySelectorAll('[data-testid="app-select"] option')].some((o) => o.value === a), MEM);
+await page.click('nav a[href="/"]');
+await page.selectOption('[data-testid="app-select"]', MEM);
+await page.waitForFunction(() => document.querySelector('[data-testid="kpi-out-of-memory"] .val')?.textContent === "1");
+assert.match(await page.textContent('[data-testid="kpi-memory-p95"]'), /64\.0 MiB.*100\.0% of limit/s);
+await page.waitForSelector('[data-testid="hungry"] [data-testid="oom-chip"]');
+await page.screenshot({ path: "../e2e-artifacts/dashboard-memory.png" });
+await page.click('nav a[href="/requests"]');
+await page.selectOption('[data-testid="error-filter"]', "oom");
+await page.waitForFunction(() => document.querySelectorAll('[data-testid="req-table"] tbody tr a').length === 1);
+assert.match(await page.textContent('[data-testid="req-table"] tbody tr'), /OOM.*64\.0 MiB/s);
+await page.locator('[data-testid="req-table"] tbody tr a').first().click();
+await page.waitForSelector('[data-testid="fatal-meta"]');
+assert.match(await page.textContent('[data-testid="fatal-meta"]'), /Out of memory.*\/app\/r\.php:6.*Allowed memory size of 67108864 bytes exhausted/s);
+assert.match(await page.textContent('[data-testid="mem-meta"]'), /peak \(real\) 64\.0 MiB of 64\.0 MiB \(100\.0%\).*RSS 66\.9 MiB/s);
+await page.screenshot({ path: "../e2e-artifacts/request-oom.png" });
+step("memory: dashboard KPIs (p95 64.0 MiB at 100% of limit, 1 OOM), OOM filter, request detail with fatal message and memory bar");
+
 // Time categories and class graph, on the app that spans every category
 const CAT = `e2e-cat${SUFFIX}`;
 await page.waitForFunction((a) => [...document.querySelectorAll('[data-testid="app-select"] option')].some((o) => o.value === a), CAT);
@@ -71,6 +91,8 @@ await page.selectOption('[data-testid="app-select"]', CAT);
 await page.waitForFunction(() => document.querySelector('[data-testid="cat-bar"] li[data-cat="db"] .mono')?.textContent?.includes("600.0 µs"));
 const legend = await page.locator('[data-testid="cat-bar"] li').first().evaluate((el) => el.parentElement.textContent.replace(/\s+/g, " "));
 assert.match(legend, /Database & cache 600\.0 µs · 36\.4%.*External HTTP & sockets 300\.0 µs · 18\.2%.*File I\/O 150\.0 µs.*Include & compile 100\.0 µs.*Sleep 50\.0 µs.*PHP code 450\.0 µs · 27\.3%/);
+assert.equal(await page.locator('[data-testid="cat-donut"] circle[data-cat]').count(), 6);
+assert.match(await page.getAttribute('[data-testid="cat-donut"]', "aria-label"), /Database & cache 36\.4%.*PHP code 27\.3%/);
 assert.match(await page.textContent('[data-testid="cat-tops"]'), /PDOStatement::execute.*600\.0 µs/s);
 await page.waitForSelector('[data-testid="route-breakdown"] tbody tr');
 assert.match(await page.textContent('[data-testid="route-breakdown"]'), /GET\s*\/cat\/\{id\}.*1\.65 ms/s);

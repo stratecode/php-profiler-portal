@@ -102,9 +102,25 @@ transforms:
       for_each(array(http.query_keys) ?? []) -> |_i, k| {
         keys = push(keys, to_string(k) ?? "")
       }
+      # `mem` is sent by every request (bytes); `error` only when the request ended in a fatal.
+      # An out-of-memory fatal is recognised by PHP's own message.
+      mem = object(.mem) ?? {}
+      err = object(.error) ?? {}
+      err_message = string(err.message) ?? ""
+      oom = if starts_with(err_message, "Allowed memory size of") { 1 } else { 0 }
       . = {
         "ts": .ts, "app": .app, "host": .host, "pid": .pid, "req": .req,
         "rid": .rid, "wall_ns": int(.wall_ns) ?? 0, "datagrams": int(.datagrams) ?? 0,
+        "mem_peak_bytes": int(mem.peak_bytes) ?? 0,
+        "mem_peak_real_bytes": int(mem.peak_real_bytes) ?? 0,
+        "mem_usage_bytes": int(mem.usage_bytes) ?? 0,
+        "mem_limit_bytes": int(mem.limit_bytes) ?? 0,
+        "mem_rss_bytes": int(mem.rss_bytes) ?? 0,
+        "error_type": string(err.type) ?? "",
+        "error_message": slice(err_message, 0, 512) ?? "",
+        "error_file": string(err.file) ?? "",
+        "error_line": int(err.line) ?? 0,
+        "error_oom": oom,
         "http_method": string(http.method) ?? "",
         "http_path": path,
         "http_route": route,
