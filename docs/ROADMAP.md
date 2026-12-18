@@ -2,6 +2,7 @@
 
 - [x] Docker stack: Vector → ClickHouse ← API (REST + WebSocket) ← Vue UI
 - [x] `stacks` + `request` messages (flame graph, hot functions, latency, loss accounting)
+- [x] TCP/NDJSON ingest and HTTP context (method, route, status, size, query keys, headers); HTTP calls view with 5xx/4xx rates and per-call history
 - [x] End-to-end test (datagram → Vector → ClickHouse → API/WebSocket → browser)
 - [ ] Memory / GC / peak-RSS message type and dashboard panels (needs extension support)
 - [ ] SQL message type: slow queries, N+1 detection, normalised statements (needs extension support)
@@ -9,4 +10,6 @@
 - [ ] Import cachegrind / speedscope files produced by the extension (drag & drop)
 - [ ] Compare two requests / two time ranges (diff flame graph)
 - [ ] Optional auth and non-loopback binding for shared dev servers
+- [ ] Alerting-style views on HTTP patterns (error bursts, new routes, latency regressions between two periods)
+- [ ] Vector `file` source in compose for lossless ingestion
 - [ ] Retention setting without editing SQL

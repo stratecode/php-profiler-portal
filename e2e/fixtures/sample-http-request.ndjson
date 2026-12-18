@@ -1,0 +1,2 @@
+{"v":1,"type":"stacks","app":"r.php","host":"vm","pid":32221,"req":1,"ts_ms":1797551708134,"unit":"ns","samples":[["{main}",25335],["{main};php_profiler_set_route",5358],["{main};work",496238],["{main};work;md5",450439],["{main};http_response_code",446539]]}
+{"v":1,"type":"request","app":"r.php","host":"vm","pid":32221,"req":1,"ts_ms":1797551708134,"wall_ns":1423909,"datagrams":1,"http":{"method":"POST","path":"/r.php","status":500,"route":"/orders/{id}","content_length":3,"host":"127.0.0.1:8765","query_keys":["token","page"],"headers":{"x-request-id":"r-1"}}}

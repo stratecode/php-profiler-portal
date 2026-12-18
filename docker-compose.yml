@@ -13,7 +13,6 @@ services:
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "0"
     volumes:
       - clickhouse-data:/var/lib/clickhouse
-      - ./clickhouse/init:/docker-entrypoint-initdb.d:ro
     ports:
       - "127.0.0.1:8123:8123"
     healthcheck:
@@ -22,6 +21,26 @@ services:
       timeout: 3s
       retries: 30
     restart: unless-stopped
+
+  # One-shot: applies clickhouse/migrations/*.sql in order. They are idempotent, so this is
+  # also how an existing data volume gets new columns when you update the portal.
+  migrate:
+    image: clickhouse/clickhouse-server:24.8-alpine
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        for f in /migrations/*.sql; do
+          echo "applying $$f"
+          clickhouse-client --host clickhouse --user portal --password "$$CLICKHOUSE_PASSWORD" --multiquery < "$$f"
+        done
+    environment:
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-portal}
+    volumes:
+      - ./clickhouse/migrations:/migrations:ro
+    depends_on:
+      clickhouse: { condition: service_healthy }
+    restart: "no"
 
   api:
     build: ./api
@@ -33,7 +52,7 @@ services:
       INGEST_TOKEN: ${INGEST_TOKEN:-portal-dev}
       PORT: "3000"
     depends_on:
-      clickhouse: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
     ports:
       - "127.0.0.1:${API_PORT:-3000}:3000"
     healthcheck:
@@ -54,8 +73,10 @@ services:
     ports:
       # php-profiler sends here: PHP_PROFILER_UDP=127.0.0.1:9000
       - "127.0.0.1:${UDP_PORT:-9000}:9000/udp"
+      # ...or over TCP (newline-delimited JSON, lossless while the portal is up): php_profiler.stream=tcp://127.0.0.1:9001
+      - "127.0.0.1:${TCP_PORT:-9001}:9001/tcp"
     depends_on:
-      clickhouse: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
       api: { condition: service_healthy }
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8686/health | grep -q ok"]

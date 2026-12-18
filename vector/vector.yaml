@@ -18,10 +18,19 @@ sources:
     host_key: peer_addr
     port_key: peer_port
 
+  php_tcp:
+    type: socket
+    mode: tcp
+    address: 0.0.0.0:9001
+    decoding:
+      codec: json          # newline-delimited framing is the TCP default
+    host_key: peer_addr
+    port_key: peer_port
+
 transforms:
   normalize:
     type: remap
-    inputs: [php_udp]
+    inputs: [php_udp, php_tcp]
     source: |
       if !is_object(.) || .v != 1 || !is_string(.type) {
         abort
@@ -61,9 +70,51 @@ transforms:
     type: remap
     inputs: [route_type.request]
     source: |
+      # `http` is absent for CLI requests. `route` is the application's template
+      # (/orders/{id}) or null; without it the path is normalised so that
+      # /orders/42 and /orders/43 count as the same call.
+      http = object(.http) ?? {}
+      path = string(http.path) ?? ""
+      route = string(http.route) ?? ""
+      route_key = route
+      if route_key == "" && path != "" {
+        segments = []
+        for_each(split(path, "/")) -> |_i, seg| {
+          s = seg
+          s = if match(s, r'^[0-9]+$') {
+            "{id}"
+          } else if match(s, r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$') {
+            "{uuid}"
+          } else if match(s, r'^[0-9a-fA-F]{16,}$') {
+            "{hash}"
+          } else {
+            s
+          }
+          segments = push(segments, s)
+        }
+        route_key = join(segments, separator: "/") ?? path
+      }
+      headers = {}
+      for_each(object(http.headers) ?? {}) -> |k, v| {
+        headers = set!(headers, [k], to_string(v) ?? "")
+      }
+      keys = []
+      for_each(array(http.query_keys) ?? []) -> |_i, k| {
+        keys = push(keys, to_string(k) ?? "")
+      }
       . = {
         "ts": .ts, "app": .app, "host": .host, "pid": .pid, "req": .req,
-        "rid": .rid, "wall_ns": int(.wall_ns) ?? 0, "datagrams": int(.datagrams) ?? 0
+        "rid": .rid, "wall_ns": int(.wall_ns) ?? 0, "datagrams": int(.datagrams) ?? 0,
+        "http_method": string(http.method) ?? "",
+        "http_path": path,
+        "http_route": route,
+        "http_route_key": route_key,
+        "http_status": int(http.status) ?? 0,
+        "http_bytes": int(http.content_length) ?? 0,
+        "http_host": string(http.host) ?? "",
+        "http_query": string(http.query) ?? "",
+        "http_query_keys": keys,
+        "http_headers": headers
       }
 
 sinks:
