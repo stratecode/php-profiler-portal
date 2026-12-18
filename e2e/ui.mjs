@@ -156,12 +156,26 @@ step("dashboard: time split db 36.4% / http 18.2% / io / compile / sleep / php 2
 
 await page.click('nav a[href="/classes"]');
 await page.waitForSelector('[data-testid="cg-node"]');
-const nodes = await page.locator('[data-testid="cg-node"]').evaluateAll((els) => els.map((e) => [e.textContent.split("\n")[0].slice(0, 20), e.dataset.cat]));
-assert.ok(nodes.some(([t, c]) => t.startsWith("PDOStatement") && c === "db"), JSON.stringify(nodes));
-assert.ok(nodes.some(([t]) => t.startsWith("Ctl")));
-assert.ok((await page.locator('[data-testid="cg-edge"]').count()) >= 5);
+const centerText = () => page.textContent('[data-testid="cg-center"]');
+assert.match(await centerText(), /^\{main\}/, "opens on the entry point");
+const side = (which) => page.locator(`[data-testid="cg-node"][data-side="${which}"]`).evaluateAll((els) => els.map((e) => [e.textContent.trim().slice(0, 12), e.dataset.cat]));
+assert.deepEqual((await side("callee")).map(([t]) => t.slice(0, 3)), ["Ctl"]);
+await page.locator('[data-testid="cg-node"][data-side="callee"]').first().click();
+assert.match(await centerText(), /^Ctl/);
+assert.deepEqual((await side("caller")).map(([t]) => t.slice(0, 6)), ["{main}"]);
+const callees = await side("callee");
+assert.ok(callees.length >= 2 && callees.some(([t]) => t.startsWith("Repo")), JSON.stringify(callees));
 await page.screenshot({ path: "../e2e-artifacts/classes.png" });
-step("classes: call graph with PDOStatement coloured as database and >= 5 weighted edges");
+await page.locator('[data-testid="cg-node"][data-side="callee"]', { hasText: "Repo" }).first().click();
+assert.ok((await side("callee")).some(([t, c]) => t.startsWith("PDOStatement") && c === "db"));
+assert.ok((await page.locator('[data-testid="cg-edge"]').count()) >= 2);
+await page.click('[data-testid="cg-back"]');
+assert.match(await centerText(), /^Ctl/);
+await page.fill('[data-testid="cg-search"]', "PDOStatement");
+await page.press('[data-testid="cg-search"]', "Enter");
+assert.match(await centerText(), /^PDOStatement/);
+assert.ok((await side("caller")).some(([t]) => t.startsWith("Repo")));
+step("classes: focus view opens on {main}, click walks Ctl -> Repo -> PDOStatement (database colour), back and search work");
 
 await page.click('nav a[href="/routes"]');
 await page.locator('[data-testid="routes-table"] tbody tr a').first().click();

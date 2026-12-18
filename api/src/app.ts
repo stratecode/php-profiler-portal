@@ -293,13 +293,13 @@ export async function buildApp(cfg: Config, store: Store): Promise<App> {
     },
   );
 
-  server.get("/api/classes", { schema: { querystring: { type: "object", properties: SCOPE_QS } } }, async (req) => {
+  server.get("/api/classes", { schema: { querystring: { type: "object", properties: { ...SCOPE_QS, max_nodes: { type: "integer", minimum: 1, maximum: 2000, default: 30 } } } } }, async (req) => {
     const { params, cond } = scope(req.query as Q);
     const rows = await store.query<{ stack: string; ns: number }>(
       `SELECT stack, sum(self_ns) AS ns FROM stack_samples WHERE ${cond} GROUP BY stack ORDER BY ns DESC LIMIT ${MAX_STACK_ROWS}`,
       params,
     );
-    return classGraph(rows);
+    return classGraph(rows, (req.query as { max_nodes?: number }).max_nodes ?? 30);
   });
 
   // --- SQL queries and I/O (from the extension's `sql` and `io` messages) -----
