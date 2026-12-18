@@ -67,3 +67,56 @@ tests:
         source: |
           . = parse_json!(s'{"v":2,"type":"stacks","app":"x"}')
     no_outputs_from: [explode_stacks, shape_requests]
+
+  - name: http block is flattened and the route template wins
+    inputs:
+      - insert_at: normalize
+        type: vrl
+        source: |
+          . = parse_json!(s'{"v":1,"type":"request","app":"r.php","host":"vm","pid":1,"req":1,"ts_ms":5,"wall_ns":9,"datagrams":1,"http":{"method":"POST","path":"/orders/42","status":500,"route":"/orders/{id}","content_length":3,"host":"shop.test","query_keys":["token","page"],"headers":{"x-request-id":"r-1"}}}')
+    outputs:
+      - extract_from: shape_requests
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.http_method, "POST")
+              assert_eq!(.http_path, "/orders/42")
+              assert_eq!(.http_route, "/orders/{id}")
+              assert_eq!(.http_route_key, "/orders/{id}")
+              assert_eq!(.http_status, 500)
+              assert_eq!(.http_bytes, 3)
+              assert_eq!(.http_host, "shop.test")
+              assert_eq!(.http_query_keys, ["token", "page"])
+              assert_eq!(.http_headers, {"x-request-id": "r-1"})
+
+  - name: without a route template the path is normalised (ids, uuids, hashes)
+    inputs:
+      - insert_at: normalize
+        type: vrl
+        source: |
+          . = parse_json!(s'{"v":1,"type":"request","app":"a","host":"h","pid":1,"req":1,"ts_ms":5,"wall_ns":1,"datagrams":0,"http":{"method":"GET","path":"/users/42/orders/3f2b8c1e-9d4a-4b7e-8a11-0c5d6e7f8a9b/files/0123456789abcdef0123/v2/list","status":200,"route":null}}')
+    outputs:
+      - extract_from: shape_requests
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.http_route, "")
+              assert_eq!(.http_route_key, "/users/{id}/orders/{uuid}/files/{hash}/v2/list")
+              assert_eq!(.http_path, "/users/42/orders/3f2b8c1e-9d4a-4b7e-8a11-0c5d6e7f8a9b/files/0123456789abcdef0123/v2/list")
+
+  - name: CLI requests have no http block and an empty route key
+    inputs:
+      - insert_at: normalize
+        type: vrl
+        source: |
+          . = parse_json!(s'{"v":1,"type":"request","app":"job.php","host":"h","pid":1,"req":1,"ts_ms":5,"wall_ns":1,"datagrams":0}')
+    outputs:
+      - extract_from: shape_requests
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.http_method, "")
+              assert_eq!(.http_route_key, "")
+              assert_eq!(.http_status, 0)
+              assert_eq!(.http_headers, {})
+              assert_eq!(.http_query_keys, [])

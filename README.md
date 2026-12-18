@@ -4,16 +4,16 @@ A local viewer for traces from the [php-profiler](https://github.com/stratecode/
 One `docker compose up` gives you ingest, storage, an API (REST + WebSocket) and a Vue dashboard.
 
 ```
-PHP process ──UDP :9000──▶ Vector ──▶ ClickHouse ◀── API (Fastify) ◀── UI (Vue, :8080)
+PHP process ──UDP :9000 / TCP :9001──▶ Vector ──▶ ClickHouse ◀── API (Fastify) ◀── UI (Vue, :8080)
 (php-profiler)               └────────── live requests ───────▶ API ──WebSocket──▶ browser
 ```
 
 | | |
 |---|---|
-| **Ingest** | [Vector](https://vector.dev) listens on UDP `9000`, validates the datagrams and writes rows in batches. |
+| **Ingest** | [Vector](https://vector.dev) listens on UDP `9000` and TCP `9001` (NDJSON), validates the messages and writes rows in batches. |
 | **Storage** | [ClickHouse](https://clickhouse.com): columnar, ~230 MB RAM idle, 30-day TTL. |
 | **API** | Node 22 + Fastify: REST queries and `WS /api/ws` live feed. |
-| **UI** | Vue 3: dashboard, requests, flame graphs, hottest functions, callers/callees, live view. |
+| **UI** | Vue 3: dashboard, requests, HTTP calls (grouped by route: usage, latency, 4xx/5xx over time), flame graphs, hottest functions, callers/callees, live view. |
 
 Why these choices: [ADR 0001](docs/adr/0001-storage-and-backend.md) · design: [ARCHITECTURE](docs/ARCHITECTURE.md) ·
 wire format: [PROTOCOL](docs/PROTOCOL.md) · next steps: [ROADMAP](docs/ROADMAP.md).
@@ -32,12 +32,14 @@ Stop with `docker compose down` (data is kept in the `clickhouse-data` volume; a
 
 ## Send real traces from php-profiler
 
-The UDP export is currently a proof of concept in the extension (not merged yet); the datagram format it
-produces is what this portal ingests ([PROTOCOL](docs/PROTOCOL.md)). Point it at Vector:
+The extension streams each profiled request to a collector (`php_profiler.stream`, documented in the extension's
+`docs/INGEST.md`); the messages the portal ingests are in [PROTOCOL](docs/PROTOCOL.md). Point it at Vector:
 
 ```bash
-# PHP on the host
+# PHP on the host: UDP (fire and forget) ...
 PHP_PROFILER_UDP=127.0.0.1:9000 php app.php
+# ... or TCP (lossless while the portal is up)
+php -d php_profiler.stream=tcp://127.0.0.1:9001 app.php
 
 # PHP in a container
 docker run --rm --add-host=host.docker.internal:host-gateway \
@@ -52,9 +54,11 @@ UDP is fire-and-forget: if the portal is down the extension does not block. If d
 ## Configuration
 
 Defaults work out of the box. To change them copy `.env.example` to `.env`:
-`CLICKHOUSE_PASSWORD`, `INGEST_TOKEN` (shared by Vector and the API), `UI_PORT`, `API_PORT`, `UDP_PORT`.
+`CLICKHOUSE_PASSWORD`, `INGEST_TOKEN` (shared by Vector and the API), `UI_PORT`, `API_PORT`, `UDP_PORT`, `TCP_PORT`.
 All ports bind to `127.0.0.1` and there is **no authentication**: do not expose them on a shared network.
-Retention (30 days) is set in `clickhouse/init/001-schema.sql` and only applies to a fresh volume.
+Retention (30 days) is set in `clickhouse/migrations/001-schema.sql` and only applies to a fresh volume.
+Schema changes ship as idempotent files in `clickhouse/migrations/`; the `migrate` service applies them on every `up`, so updating the portal keeps your data.
+The portal stores the HTTP query keys and headers exactly as the extension sends them: keep the extension's allowlists tight.
 
 ## Development and tests
 
@@ -74,7 +78,7 @@ against the compose services `clickhouse` and `vector`.
 
 ```
 vector/       ingest pipeline + its tests
-clickhouse/   schema (runs on first start)
+clickhouse/   migrations (applied by the `migrate` service)
 api/          Fastify API (TypeScript)
 ui/           Vue 3 app + nginx
 tools/        synthetic traffic generator

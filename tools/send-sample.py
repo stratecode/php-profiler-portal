@@ -29,16 +29,20 @@ def pack(meta, folded, ts_ms):
         out.append(cur + tail)
     return out
 
-def request_msg(meta, ts_ms, wall_ns, n_datagrams):
-    return '{"v":1,"type":"request","app":"%s","host":"%s","pid":%d,"req":%d,"ts_ms":%d,"wall_ns":%d,"datagrams":%d}' % (
-        esc(meta["app"]), esc(meta["host"]), meta["pid"], meta["req"], ts_ms, wall_ns, n_datagrams)
+def request_msg(meta, ts_ms, wall_ns, n_datagrams, http=None):
+    """`http` is optional (absent for CLI requests), like in the extension."""
+    msg = {"v": 1, "type": "request", "app": meta["app"], "host": meta["host"], "pid": meta["pid"],
+           "req": meta["req"], "ts_ms": ts_ms, "wall_ns": wall_ns, "datagrams": n_datagrams}
+    if http is not None:
+        msg["http"] = http
+    return json.dumps(msg, separators=(",", ":"))
 
-def send_request(sock, target, meta, folded, ts_ms=None, drop=0):
+def send_request(sock, target, meta, folded, ts_ms=None, drop=0, http=None):
     """Sends one request. `drop` withholds that many stack datagrams (simulates UDP loss)."""
     ts_ms = ts_ms or int(time.time() * 1000)
     payloads = pack(meta, folded, ts_ms)
     wall = sum(ns for _, ns in folded)
-    msgs = payloads[: len(payloads) - drop] + [request_msg(meta, ts_ms, wall, len(payloads))]
+    msgs = payloads[: len(payloads) - drop] + [request_msg(meta, ts_ms, wall, len(payloads), http)]
     for m in msgs:
         sock.sendto(m.encode(), target)
     return wall, len(payloads)
@@ -70,12 +74,38 @@ def synth(rng, kind):
         merged[s] = merged.get(s, 0) + ns
     return list(merged.items())
 
+ROUTES = [  # (method, template, concrete path pattern)
+    ("GET", "/orders/{id}", "/orders/%d"),
+    ("POST", "/cart/items", "/cart/items"),
+    ("GET", "/search", "/search"),
+]
+
+def synth_http(rng, kind, with_template):
+    method, tpl, pat = ROUTES[kind % 3]
+    r = rng.random()
+    status = 200 if r < 0.90 else 404 if r < 0.95 else 500 if r < 0.99 else 302
+    http = {"method": method, "path": pat % rng.randint(1, 5000) if "%d" in pat else pat, "status": status,
+            "route": tpl if with_template else None, "host": "shop.test"}
+    if rng.random() < 0.8:
+        http["content_length"] = rng.randint(200, 90_000)
+    if "/search" in pat:
+        http["query_keys"] = ["q", "page"]
+    if rng.random() < 0.3:
+        http["headers"] = {"x-request-id": "r-%d" % rng.randint(1, 10**6)}
+    return http
+
 # Deterministic data for e2e/: totals are asserted exactly.
 FIXTURE_APP = "e2e-app"
 def fixture():
     base = [("{main}", 40), ("{main};a", 30), ("{main};a;b", 20), ("{main};b", 10)]
     reqs = [{"req": i, "scale": 1000 * (i + 1)} for i in range(3)]
-    return [(r["req"], [(s, ns * r["scale"]) for s, ns in base]) for r in reqs]
+    https = [  # same call three times: template once, then normalised; one server error
+        {"method": "GET", "path": "/orders/10", "status": 200, "route": "/orders/{id}", "content_length": 120,
+         "host": "e2e.test", "query_keys": ["page"], "headers": {"x-request-id": "a-1"}},
+        {"method": "GET", "path": "/orders/11", "status": 200, "route": None},
+        {"method": "GET", "path": "/orders/12", "status": 500, "route": None},
+    ]
+    return [(r["req"], [(s, ns * r["scale"]) for s, ns in base], https[i]) for i, r in enumerate(reqs)]
 
 def main():
     ap = argparse.ArgumentParser()
@@ -93,9 +123,9 @@ def main():
 
     if a.fixture:
         total = 0
-        for req, folded in fixture():
+        for req, folded, http in fixture():
             meta = {"app": FIXTURE_APP + a.suffix, "host": "e2e-host", "pid": 4242, "req": req}
-            total += send_request(sock, target, meta, folded)[0]
+            total += send_request(sock, target, meta, folded, http=http)[0]
         if a.drop_fixture:
             folded = [("{main};f%d;%s" % (i, "x" * 40), 1000 + i) for i in range(60)]  # needs >1 datagram
             meta = {"app": FIXTURE_APP + a.suffix + "-lossy", "host": "e2e-host", "pid": 4243, "req": 0}
@@ -111,7 +141,8 @@ def main():
     for i in range(a.count):
         app = rng.choices([x for x, _ in apps], [w for _, w in apps])[0]
         meta = {"app": app, "host": "dev-%d" % rng.randint(1, 2), "pid": 1000 + i % 8, "req": i}
-        send_request(sock, target, meta, synth(rng, i))
+        http = None if app == "billing-cli" else synth_http(rng, i, with_template=(app == "shop-web"))
+        send_request(sock, target, meta, synth(rng, i), http=http)
         if a.rate:
             due = t0 + (i + 1) / a.rate
             time.sleep(max(0, due - time.perf_counter()))

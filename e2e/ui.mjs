@@ -42,6 +42,27 @@ assert.match(await page.textContent('[data-testid="flame-info"]'), /inclusive/);
 await page.screenshot({ path: "../e2e-artifacts/request.png" });
 step("requests list -> request detail: flame graph with >= 4 frames and hover details");
 
+await page.click('nav a[href="/routes"]');
+await page.waitForFunction(() => document.querySelectorAll('[data-testid="routes-table"] tbody tr a').length === 1);
+assert.match(await page.textContent('[data-testid="routes-table"] tbody tr'), /GET \/orders\/\{id\}.*3.*1 \(33\.3%\)/);
+await page.screenshot({ path: "../e2e-artifacts/routes.png" });
+await page.locator('[data-testid="routes-table"] tbody tr a').first().click();
+await page.waitForSelector('[data-testid="route-errors"] a');
+assert.equal(await page.locator('[data-testid="status-table"] tbody tr').count(), 2);
+assert.match(await page.textContent('[data-testid="route-errors"]'), /\/orders\/12/);
+await page.screenshot({ path: "../e2e-artifacts/route.png" });
+step("HTTP calls: /orders/{id} grouped (3 requests, 33.3% 5xx) -> route detail with status split and latest 5xx");
+
+await page.click('nav a[href="/requests"]');
+await page.waitForURL("**/requests");
+await page.selectOption('[data-testid="status-filter"]', "5xx");
+await page.waitForFunction(() => document.querySelectorAll('[data-testid="req-table"] tbody tr a').length === 1);
+await page.locator('[data-testid="req-table"] tbody tr a').first().click();
+await page.waitForSelector('[data-testid="http-meta"]');
+assert.match(await page.textContent('[data-testid="http-meta"]'), /500.*GET.*\/orders\/12/s);
+await page.screenshot({ path: "../e2e-artifacts/request-http.png" });
+step("requests filtered by 5xx -> request detail shows the HTTP block");
+
 await page.click('nav a[href="/functions"]');
 await page.fill('[data-testid="fn-filter"]', "a");
 await page.waitForFunction(() => document.querySelectorAll('[data-testid="fn-table"] tbody tr').length >= 1);

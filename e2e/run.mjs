@@ -2,10 +2,13 @@
 // Needs a running stack (docker compose up -d --wait). Exits non-zero on the first failed check.
 import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import net from "node:net";
 
 const API = process.env.API_URL ?? "http://127.0.0.1:3000";
 const UI = process.env.UI_URL ?? "http://127.0.0.1:8080";
 const UDP = process.env.UDP_TARGET ?? "127.0.0.1:9000";
+const TCP = (process.env.TCP_TARGET ?? "127.0.0.1:9001").split(":");
 export const SUFFIX = process.env.E2E_SUFFIX ?? `-${Date.now()}`;
 export const APP = `e2e-app${SUFFIX}`;
 
@@ -97,7 +100,64 @@ assert.equal(lossy.kpi.datagrams_expected, 3);
 assert.equal(lossy.kpi.datagrams_lost, 1);
 ok("loss accounting: 3 expected, 2 received, 1 lost");
 
-// 4. validation + safety
+// 4. HTTP context: grouping by route, errors, filters, and what is stored per request
+assert.deepEqual([ov.kpi.http_requests, ov.kpi.errors_5xx, ov.kpi.errors_4xx], [3, 1, 0]);
+const routes = (await get(`/routes?${q}`)).routes;
+assert.equal(routes.length, 1, JSON.stringify(routes));
+assert.deepEqual(
+  [routes[0].method, routes[0].route, routes[0].requests, routes[0].errors_5xx, routes[0].from_template],
+  ["GET", "/orders/{id}", 3, 1, false], // template once, then ids normalised to the same key
+);
+assert.ok(Math.abs(routes[0].error_rate - 1 / 3) < 1e-9);
+ok("routes: /orders/10 (template) + /orders/11,/orders/12 (normalised) are one call, 1 of 3 is a 5xx");
+
+const rd = await get(`/routes/detail?${q}&method=GET&route=${encodeURIComponent("/orders/{id}")}`);
+assert.deepEqual(rd.statuses.map((x) => [x.status, x.requests]), [[200, 2], [500, 1]]);
+assert.equal(rd.paths.length, 3);
+assert.deepEqual(rd.query_keys, [{ key: "page", requests: 1 }]);
+assert.equal(rd.errors.length, 1);
+assert.equal(rd.errors[0].path, "/orders/12");
+assert.equal(rd.series.reduce((a, x) => a + x.requests, 0), 3);
+assert.equal(rd.series.reduce((a, x) => a + x.errors, 0), 1);
+ok("route detail: status split 200x2/500x1, 3 concrete paths, query key, latest 5xx, series sums");
+
+const cnt = async (extra) => (await get(`/requests?${q}&${extra}`)).total;
+assert.deepEqual([await cnt("status=5xx"), await cnt("status=200"), await cnt("method=POST"), await cnt("status=4xx"), await cnt("route=" + encodeURIComponent("/orders/{id}"))], [1, 2, 0, 0, 3]);
+ok("request filters: status class, exact status, method and route");
+
+const withHeaders = (await get(`/requests?${q}&sort=wall_ns&limit=50`)).requests.find((r) => r.wall_ns === 100000);
+const hd = (await get(`/requests/detail?rid=${encodeURIComponent(withHeaders.rid)}`)).request;
+assert.deepEqual(
+  [hd.http_method, hd.http_path, hd.http_route, hd.http_status, hd.http_bytes, hd.http_host, hd.http_query_keys, hd.http_headers],
+  ["GET", "/orders/10", "/orders/{id}", 200, 120, "e2e.test", ["page"], { "x-request-id": "a-1" }],
+);
+const lossyOv = await get(`/overview?app=${encodeURIComponent(APP + "-lossy")}&range=15m`);
+assert.equal(lossyOv.kpi.http_requests, 0); // no `http` key (CLI) is stored as a non-HTTP request
+ok("request detail keeps method/path/route/status/size/host/query keys/headers; CLI request has no HTTP data");
+
+// The extension's own sample (NDJSON), sent over TCP exactly as `php_profiler.stream=tcp://…` does.
+const TCP_APP = `${APP}-tcp`;
+const lines = readFileSync(new URL("./fixtures/sample-http-request.ndjson", import.meta.url), "utf8").trim().split("\n").map((l) => {
+  const m = JSON.parse(l);
+  return JSON.stringify({ ...m, app: TCP_APP, ts_ms: Date.now() });
+});
+await new Promise((res, rej) => {
+  const sock = net.connect(Number(TCP[1]), TCP[0], () => sock.end(lines.join("\n") + "\n", res));
+  sock.on("error", rej);
+});
+const tq = `app=${encodeURIComponent(TCP_APP)}&range=15m`;
+const tov = await until("tcp request", async () => {
+  const o = await get(`/overview?${tq}`);
+  return o.kpi.requests === 1 ? o : null;
+});
+assert.deepEqual([tov.kpi.datagrams_expected, tov.kpi.datagrams_received, tov.kpi.datagrams_lost], [1, 1, 0]);
+const tr = (await get(`/routes?${tq}`)).routes[0];
+assert.deepEqual([tr.method, tr.route, tr.errors_5xx, tr.from_template, tr.avg_bytes], ["POST", "/orders/{id}", 1, true, 3]);
+const tdet = (await get(`/requests/detail?rid=${encodeURIComponent((await get(`/requests?${tq}`)).requests[0].rid)}`)).request;
+assert.deepEqual([tdet.http_query_keys, tdet.http_headers, tdet.wall_ns, tdet.http_host], [["token", "page"], { "x-request-id": "r-1" }, 1423909, "127.0.0.1:8765"]);
+ok("extension sample over TCP (NDJSON): stored, 0 datagrams lost, POST /orders/{id} 500 with query keys and header");
+
+// 5. validation + safety
 assert.equal((await fetch(`${API}/api/overview?range=nope`)).status, 400);
 assert.equal((await fetch(`${API}/internal/events`, { method: "POST", body: "{}" })).status, 401);
 const inj = await fetch(`${API}/api/functions?app=${encodeURIComponent("x' OR 1=1 --")}&range=15m`);

@@ -21,6 +21,7 @@ watch(() => filters.tick, loadApps);
     <nav>
       <RouterLink to="/">Dashboard</RouterLink>
       <RouterLink to="/requests">Requests</RouterLink>
+      <RouterLink to="/routes">HTTP calls</RouterLink>
       <RouterLink to="/functions">Functions</RouterLink>
       <RouterLink to="/flame">Flame graph</RouterLink>
       <RouterLink to="/live">Live</RouterLink>

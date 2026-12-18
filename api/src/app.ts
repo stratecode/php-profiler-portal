@@ -63,7 +63,10 @@ export async function buildApp(cfg: Config, store: Store): Promise<App> {
     const [kpi] = await store.query<Record<string, number>>(
       `SELECT count() AS requests, quantile(0.5)(wall_ns) AS p50_ns, quantile(0.95)(wall_ns) AS p95_ns,
               quantile(0.99)(wall_ns) AS p99_ns, avg(wall_ns) AS avg_ns, max(wall_ns) AS max_ns,
-              sum(datagrams) AS datagrams_expected
+              sum(datagrams) AS datagrams_expected,
+              countIf(http_method != '') AS http_requests,
+              countIf(http_status >= 500) AS errors_5xx,
+              countIf(http_status >= 400 AND http_status < 500) AS errors_4xx
        FROM requests WHERE ${WHERE}`,
       p,
     );
@@ -71,14 +74,15 @@ export async function buildApp(cfg: Config, store: Store): Promise<App> {
       `SELECT uniqExact(dgram) AS received, count() AS stacks FROM stack_samples WHERE ${WHERE}`,
       p,
     );
-    const series = await store.query<{ t: number; requests: number; p50_ns: number; p95_ns: number; p99_ns: number }>(
+    const series = await store.query<{ t: number; requests: number; p50_ns: number; p95_ns: number; p99_ns: number; errors: number }>(
       `SELECT intDiv(toUnixTimestamp(ts), {step:UInt32}) * {step:UInt32} AS t, count() AS requests,
-              quantile(0.5)(wall_ns) AS p50_ns, quantile(0.95)(wall_ns) AS p95_ns, quantile(0.99)(wall_ns) AS p99_ns
+              quantile(0.5)(wall_ns) AS p50_ns, quantile(0.95)(wall_ns) AS p95_ns, quantile(0.99)(wall_ns) AS p99_ns,
+              countIf(http_status >= 500) AS errors
        FROM requests WHERE ${WHERE} GROUP BY t ORDER BY t`,
       { ...p, step: r.step },
     );
     const byT = new Map(series.map((s) => [Number(s.t), s]));
-    const filled = buckets(r).map((t) => byT.get(t) ?? { t, requests: 0, p50_ns: 0, p95_ns: 0, p99_ns: 0 });
+    const filled = buckets(r).map((t) => byT.get(t) ?? { t, requests: 0, p50_ns: 0, p95_ns: 0, p99_ns: 0, errors: 0 });
     const expected = kpi?.datagrams_expected ?? 0;
     const received = recv?.received ?? 0;
     return {
@@ -102,6 +106,9 @@ export async function buildApp(cfg: Config, store: Store): Promise<App> {
             limit: { type: "integer", minimum: 1, maximum: 200, default: 50 },
             offset: { type: "integer", minimum: 0, default: 0 },
             min_ms: { type: "number", minimum: 0, default: 0 },
+            method: { type: "string", maxLength: 16 },
+            status: { type: "string", pattern: "^([1-5]xx|[1-5][0-9][0-9])$" },
+            route: { type: "string", maxLength: 1000 },
           },
         },
       },
@@ -110,11 +117,21 @@ export async function buildApp(cfg: Config, store: Store): Promise<App> {
       const q = req.query as Q & { sort?: string; limit?: number; offset?: number; min_ms?: number };
       const { p } = win(q);
       const sort = q.sort === "wall_ns" ? "wall_ns" : "ts";
-      const params = { ...p, limit: q.limit ?? 50, offset: q.offset ?? 0, min_ns: Math.round((q.min_ms ?? 0) * 1e6) };
-      const cond = `${WHERE} AND wall_ns >= {min_ns:UInt64}`;
+      const st = q.status ?? "";
+      const params = {
+        ...p, limit: q.limit ?? 50, offset: q.offset ?? 0, min_ns: Math.round((q.min_ms ?? 0) * 1e6),
+        method: q.method ?? "", route: q.route ?? "",
+        st_lo: st.endsWith("xx") ? Number(st[0]) * 100 : Number(st || 0),
+        st_hi: st.endsWith("xx") ? Number(st[0]) * 100 + 99 : Number(st || 0),
+      };
+      const cond = `${WHERE} AND wall_ns >= {min_ns:UInt64}
+        AND ({method:String} = '' OR http_method = {method:String})
+        AND ({route:String} = '' OR http_route_key = {route:String})
+        AND ({st_lo:UInt16} = 0 OR (http_status >= {st_lo:UInt16} AND http_status <= {st_hi:UInt16}))`;
       const [total] = await store.query<{ n: number }>(`SELECT count() AS n FROM requests WHERE ${cond}`, params);
       const rows = await store.query<Record<string, unknown> & { rid: string }>(
-        `SELECT ts, app, host, pid, req, rid, wall_ns, datagrams FROM requests WHERE ${cond}
+        `SELECT ts, app, host, pid, req, rid, wall_ns, datagrams, http_method, http_path, http_route_key, http_status
+         FROM requests WHERE ${cond}
          ORDER BY ${sort} DESC LIMIT {limit:UInt32} OFFSET {offset:UInt32}`,
         params,
       );
@@ -136,7 +153,9 @@ export async function buildApp(cfg: Config, store: Store): Promise<App> {
   server.get("/api/requests/detail", { schema: { querystring: { type: "object", required: ["rid"], properties: { rid: { type: "string", maxLength: 400 } } } } }, async (req, reply) => {
     const { rid } = req.query as { rid: string };
     const [meta] = await store.query(
-      `SELECT ts, app, host, pid, req, rid, wall_ns, datagrams FROM requests WHERE rid = {rid:String} LIMIT 1`,
+      `SELECT ts, app, host, pid, req, rid, wall_ns, datagrams, http_method, http_path, http_route, http_route_key,
+              http_status, http_bytes, http_host, http_query, http_query_keys, http_headers
+       FROM requests WHERE rid = {rid:String} LIMIT 1`,
       { rid },
     );
     const rows = await store.query<{ stack: string; ns: number }>(
@@ -156,6 +175,120 @@ export async function buildApp(cfg: Config, store: Store): Promise<App> {
       functions: functionStats(rows).slice(0, 200),
     };
   });
+
+  // --- routes: the same HTTP call grouped over time ------------------------
+  const HTTP = `http_method != ''`;
+
+  server.get(
+    "/api/routes",
+    {
+      schema: {
+        querystring: {
+          type: "object",
+          properties: {
+            ...RANGE_QS,
+            sort: { type: "string", enum: ["requests", "p95_ns", "errors", "error_rate", "total_ns"] },
+            method: { type: "string", maxLength: 16 },
+            q: { type: "string", maxLength: 200 },
+            limit: { type: "integer", minimum: 1, maximum: 500, default: 100 },
+          },
+        },
+      },
+    },
+    async (req) => {
+      const q = req.query as Q & { sort?: string; limit?: number; method?: string };
+      const { p } = win(q);
+      const sort = { requests: "x_requests", p95_ns: "x_p95", errors: "x_5xx", error_rate: "x_rate", total_ns: "x_total" }[q.sort ?? ""] ?? "x_requests";
+      const rows = await store.query<Record<string, number | string>>(
+        `SELECT http_method AS x_method, http_route_key AS x_route, count() AS x_requests,
+                quantile(0.5)(wall_ns) AS x_p50, quantile(0.95)(wall_ns) AS x_p95, quantile(0.99)(wall_ns) AS x_p99,
+                sum(wall_ns) AS x_total,
+                countIf(http_status >= 500) AS x_5xx,
+                countIf(http_status >= 400 AND http_status < 500) AS x_4xx,
+                x_5xx / x_requests AS x_rate,
+                avgIf(http_bytes, http_bytes > 0) AS x_bytes,
+                max(ts) AS x_last,
+                countIf(http_route != '') AS x_with_template
+         FROM requests
+         WHERE ${WHERE} AND ${HTTP} AND ({method:String} = '' OR http_method = {method:String})
+           AND ({q:String} = '' OR positionCaseInsensitive(http_route_key, {q:String}) > 0)
+         GROUP BY x_method, x_route ORDER BY ${sort} DESC, x_requests DESC LIMIT {limit:UInt32}`,
+        { ...p, method: q.method ?? "", q: q.q ?? "", limit: q.limit ?? 100 },
+      );
+      return {
+        routes: rows.map((r) => ({
+          method: r.x_method, route: r.x_route, requests: r.x_requests,
+          p50_ns: r.x_p50, p95_ns: r.x_p95, p99_ns: r.x_p99, total_ns: r.x_total,
+          errors_5xx: r.x_5xx, errors_4xx: r.x_4xx, error_rate: r.x_rate,
+          avg_bytes: r.x_bytes, last_seen: r.x_last,
+          // false when the grouping key came from path normalisation instead of the app's template
+          from_template: Number(r.x_with_template) === Number(r.x_requests),
+        })),
+      };
+    },
+  );
+
+  server.get(
+    "/api/routes/detail",
+    {
+      schema: {
+        querystring: {
+          type: "object",
+          required: ["route"],
+          properties: { ...RANGE_QS, method: { type: "string", maxLength: 16 }, route: { type: "string", maxLength: 1000 } },
+        },
+      },
+    },
+    async (req) => {
+      const q = req.query as Q & { route: string; method?: string };
+      const { r, p } = win(q);
+      const params = { ...p, route: q.route, method: q.method ?? "" };
+      const cond = `${WHERE} AND http_route_key = {route:String} AND ({method:String} = '' OR http_method = {method:String})`;
+      const series = await store.query<{ t: number; requests: number; p50_ns: number; p95_ns: number; errors: number; client_errors: number }>(
+        `SELECT intDiv(toUnixTimestamp(ts), {step:UInt32}) * {step:UInt32} AS t, count() AS requests,
+                quantile(0.5)(wall_ns) AS p50_ns, quantile(0.95)(wall_ns) AS p95_ns,
+                countIf(http_status >= 500) AS errors, countIf(http_status >= 400 AND http_status < 500) AS client_errors
+         FROM requests WHERE ${cond} GROUP BY t ORDER BY t`,
+        { ...params, step: r.step },
+      );
+      const byT = new Map(series.map((s) => [Number(s.t), s]));
+      const filled = buckets(r).map((t) => byT.get(t) ?? { t, requests: 0, p50_ns: 0, p95_ns: 0, errors: 0, client_errors: 0 });
+      const [summary] = await store.query<Record<string, number>>(
+        `SELECT count() AS requests, quantile(0.5)(wall_ns) AS p50_ns, quantile(0.95)(wall_ns) AS p95_ns,
+                quantile(0.99)(wall_ns) AS p99_ns, max(wall_ns) AS max_ns, sum(wall_ns) AS total_ns,
+                countIf(http_status >= 500) AS errors_5xx, countIf(http_status >= 400 AND http_status < 500) AS errors_4xx,
+                avgIf(http_bytes, http_bytes > 0) AS avg_bytes
+         FROM requests WHERE ${cond}`,
+        params,
+      );
+      const statuses = await store.query(
+        `SELECT http_status AS status, count() AS requests, quantile(0.95)(wall_ns) AS p95_ns
+         FROM requests WHERE ${cond} GROUP BY status ORDER BY requests DESC`,
+        params,
+      );
+      const paths = await store.query(
+        `SELECT http_path AS path, count() AS requests, avg(wall_ns) AS avg_ns
+         FROM requests WHERE ${cond} GROUP BY path ORDER BY requests DESC LIMIT 10`,
+        params,
+      );
+      const queryKeys = await store.query(
+        `SELECT k AS key, count() AS requests FROM requests ARRAY JOIN http_query_keys AS k
+         WHERE ${cond} GROUP BY key ORDER BY requests DESC LIMIT 15`,
+        params,
+      );
+      const slowest = await store.query(
+        `SELECT rid, ts, wall_ns, http_status AS status, http_path AS path FROM requests WHERE ${cond}
+         ORDER BY wall_ns DESC LIMIT 10`,
+        params,
+      );
+      const errors = await store.query(
+        `SELECT rid, ts, wall_ns, http_status AS status, http_path AS path FROM requests WHERE ${cond} AND http_status >= 500
+         ORDER BY ts DESC LIMIT 10`,
+        params,
+      );
+      return { summary, series: filled, step: r.step, statuses, paths, query_keys: queryKeys, slowest, errors };
+    },
+  );
 
   server.get(
     "/api/functions",

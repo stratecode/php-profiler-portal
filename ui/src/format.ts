@@ -27,3 +27,8 @@ export function hueFor(name: string): number {
   for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) >>> 0;
   return 8 + (h % 48);
 }
+
+export function statusClass(status: number | undefined): "ok" | "redirect" | "client" | "server" | "none" {
+  if (!status) return "none";
+  return status >= 500 ? "server" : status >= 400 ? "client" : status >= 300 ? "redirect" : "ok";
+}

@@ -1,24 +1,27 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { RouterLink } from "vue-router";
-import { filters, get, type FnRow, type Overview, type RequestRow } from "../api";
+import { filters, get, type FnRow, type Overview, type RequestRow, type RouteRow } from "../api";
 import { fmtInt, fmtNs, fmtPct } from "../format";
 import KpiCard from "../components/KpiCard.vue";
 import LineChart from "../components/LineChart.vue";
 import FnTable from "../components/FnTable.vue";
 import RequestsTable from "../components/RequestsTable.vue";
+import RoutesTable from "../components/RoutesTable.vue";
 
 const ov = ref<Overview>();
 const fns = ref<FnRow[]>([]);
 const slow = ref<RequestRow[]>([]);
+const routes = ref<RouteRow[]>([]);
 const error = ref("");
 
 async function load() {
   try {
-    [ov.value, fns.value, slow.value] = await Promise.all([
+    [ov.value, fns.value, slow.value, routes.value] = await Promise.all([
       get<Overview>("/overview"),
       get<{ functions: FnRow[] }>("/functions", { sort: "self_ns", limit: 10 }).then((r) => r.functions),
       get<{ requests: RequestRow[] }>("/requests", { sort: "wall_ns", limit: 8 }).then((r) => r.requests),
+      get<{ routes: RouteRow[] }>("/routes", { sort: "requests", limit: 8 }).then((r) => r.routes),
     ]);
     error.value = "";
   } catch (e) { error.value = (e as Error).message; }
@@ -40,6 +43,8 @@ const lossPct = computed(() => (k.value && k.value.datagrams_expected ? k.value.
     <KpiCard label="p50" :value="fmtNs(k.p50_ns)" />
     <KpiCard label="p95" :value="fmtNs(k.p95_ns)" />
     <KpiCard label="p99" :value="fmtNs(k.p99_ns)" :hint="`max ${fmtNs(k.max_ns)}`" />
+    <KpiCard v-if="k.http_requests" label="Server errors" :value="fmtInt(k.errors_5xx)" :tone="k.errors_5xx ? 'bad' : 'good'"
+      :hint="`${fmtPct(k.errors_5xx / k.http_requests)} of ${fmtInt(k.http_requests)} HTTP requests · ${fmtInt(k.errors_4xx)} 4xx`" />
     <KpiCard label="Datagram loss" :value="fmtPct(lossPct)" :tone="lossPct === 0 ? 'good' : lossPct < 0.02 ? 'warn' : 'bad'"
       :hint="`${fmtInt(k.datagrams_received)} of ${fmtInt(k.datagrams_expected)} received`" />
   </div>
@@ -53,6 +58,9 @@ const lossPct = computed(() => (k.value && k.value.datagrams_expected ? k.value.
         { label: 'p95', color: '#f0b429', values: ov.series.map((s) => s.p95_ns) },
         { label: 'p99', color: '#ef5b5b', values: ov.series.map((s) => s.p99_ns) }]" />
     </div>
+  </div>
+  <div class="panel" style="margin-top:14px" v-if="routes.length"><h2>Most used HTTP calls · <RouterLink to="/routes">all</RouterLink></h2>
+    <RoutesTable :rows="routes" />
   </div>
   <div class="grid cols2" style="margin-top:14px">
     <div class="panel"><h2>Hottest functions (self time) · <RouterLink to="/functions">all</RouterLink></h2>
