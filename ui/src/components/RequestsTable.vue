@@ -15,7 +15,8 @@ const lost = (r: RequestRow) => Math.max(0, r.datagrams - (r.datagrams_received 
       <tr v-for="r in rows" :key="r.rid + r.ts">
         <td><RouterLink :to="{ name: 'request', params: { rid: r.rid } }">{{ fmtDateTime(r.ts) }}</RouterLink></td>
         <td v-if="!compact">{{ r.app }}</td>
-        <td class="wrap mono"><template v-if="r.http_method"><span class="method">{{ r.http_method }}</span> {{ r.http_route_key || r.http_path }}</template><span v-else class="muted">cli</span></td>
+        <td class="wrap mono"><template v-if="r.http_method"><span class="method">{{ r.http_method }}</span> {{ r.http_route_key || r.http_path }}
+          <div v-if="r.http_path && r.http_path !== r.http_route_key" class="muted real-url" data-testid="real-url" :title="'URL path as received (query string not included)'">{{ r.http_path }}</div></template><span v-else class="muted">cli</span></td>
         <td><StatusChip :status="r.http_status" /> <span v-if="r.error_oom" class="chip server" title="Allowed memory size exhausted" data-testid="oom-chip">OOM</span><span v-else-if="r.error_type" class="chip server" :title="r.error_type">fatal</span></td>
         <td class="num"><MemChip :peak="r.mem_peak_real_bytes" :limit="r.mem_limit_bytes" /></td>
         <td v-if="!compact" class="muted">{{ r.host }}</td><td v-if="!compact" class="num">{{ r.pid }}</td><td v-if="!compact" class="num">{{ r.req }}</td>
@@ -26,3 +27,7 @@ const lost = (r: RequestRow) => Math.max(0, r.datagrams - (r.datagrams_received 
     </tbody>
   </table>
 </template>
+
+<style scoped>
+.real-url { font-size: 11.5px; margin-top: 1px; word-break: break-all; }
+</style>
