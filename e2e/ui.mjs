@@ -71,6 +71,8 @@ await page.selectOption('[data-testid="app-select"]', CAT);
 await page.waitForFunction(() => document.querySelector('[data-testid="cat-bar"] li[data-cat="db"] .mono')?.textContent?.includes("600.0 µs"));
 const legend = await page.locator('[data-testid="cat-bar"] li').first().evaluate((el) => el.parentElement.textContent.replace(/\s+/g, " "));
 assert.match(legend, /Database & cache 600\.0 µs · 36\.4%.*External HTTP & sockets 300\.0 µs · 18\.2%.*File I\/O 150\.0 µs.*Include & compile 100\.0 µs.*Sleep 50\.0 µs.*PHP code 450\.0 µs · 27\.3%/);
+assert.equal(await page.locator('[data-testid="cat-donut"] circle[data-cat]').count(), 6);
+assert.match(await page.getAttribute('[data-testid="cat-donut"]', "aria-label"), /Database & cache 36\.4%.*PHP code 27\.3%/);
 assert.match(await page.textContent('[data-testid="cat-tops"]'), /PDOStatement::execute.*600\.0 µs/s);
 await page.waitForSelector('[data-testid="route-breakdown"] tbody tr');
 assert.match(await page.textContent('[data-testid="route-breakdown"]'), /GET\s*\/cat\/\{id\}.*1\.65 ms/s);

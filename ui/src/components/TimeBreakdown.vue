@@ -5,6 +5,7 @@ import { filters, get, type Breakdown } from "../api";
 import { CAT_COLOR } from "../categories";
 import { fmtNs } from "../format";
 import CategoryBar from "./CategoryBar.vue";
+import CategoryDonut from "./CategoryDonut.vue";
 
 const props = defineProps<{ scope?: Record<string, string> }>();
 const b = ref<Breakdown>();
@@ -23,7 +24,10 @@ const tops = computed(() => (b.value?.categories ?? []).filter((c) => c.key !== 
   <template v-if="b">
     <p v-if="!b.total_ns" class="empty">No samples in this scope.</p>
     <template v-else>
-      <CategoryBar :categories="b.categories" />
+      <div class="split">
+        <CategoryDonut :categories="b.categories" :total="b.total_ns" />
+        <CategoryBar :categories="b.categories" class="grow" />
+      </div>
       <div class="tops" data-testid="cat-tops" v-if="tops.length">
         <div v-for="c in tops" :key="c.key" :data-cat="c.key">
           <h3><b :style="{ background: CAT_COLOR[c.key] }" /> {{ c.label }}</h3>
@@ -40,6 +44,8 @@ const tops = computed(() => (b.value?.categories ?? []).filter((c) => c.key !== 
 </template>
 
 <style scoped>
+.split { display: flex; align-items: center; gap: 22px; flex-wrap: wrap; }
+.grow { flex: 1; min-width: 260px; }
 .tops { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 4px 24px; margin-top: 12px; }
 table { table-layout: fixed; width: 100%; }
 td.mono:first-child { overflow: hidden; text-overflow: ellipsis; }
