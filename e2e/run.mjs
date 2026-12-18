@@ -157,6 +157,41 @@ const tdet = (await get(`/requests/detail?rid=${encodeURIComponent((await get(`/
 assert.deepEqual([tdet.http_query_keys, tdet.http_headers, tdet.wall_ns, tdet.http_host], [["token", "page"], { "x-request-id": "r-1" }, 1423909, "127.0.0.1:8765"]);
 ok("extension sample over TCP (NDJSON): stored, 0 datagrams lost, POST /orders/{id} 500 with query keys and header");
 
+// 4a. memory and fatals: the extension's own sample (200, out-of-memory 500, uncaught-exception 500) over TCP
+const MEM_APP = `e2e-mem${SUFFIX}`;
+const memTs = Date.now();
+const memLines = readFileSync(new URL("./fixtures/sample-memory-request.ndjson", import.meta.url), "utf8").trim().split("\n").map((l) =>
+  JSON.stringify({ ...JSON.parse(l), app: MEM_APP, ts_ms: memTs }));
+await new Promise((res, rej) => {
+  const sock = net.connect(Number(TCP[1]), TCP[0], () => sock.end(memLines.join("\n") + "\n", res));
+  sock.on("error", rej);
+});
+const mq = `app=${encodeURIComponent(MEM_APP)}&range=15m`;
+const mov = await until("memory requests", async () => {
+  const o = await get(`/overview?${mq}`);
+  return o.kpi.requests === 3 ? o : null;
+});
+const MB = 1 << 20;
+assert.deepEqual([mov.kpi.mem_requests, mov.kpi.fatals, mov.kpi.ooms, mov.kpi.mem_max_bytes], [3, 2, 1, 64 * MB]);
+assert.equal(mov.kpi.mem_max_ratio, 1);
+assert.ok(mov.series.some((s) => s.ooms === 1 && s.mem_p95_bytes > 0));
+const oomList = (await get(`/requests?${mq}&error=oom`)).requests;
+assert.equal(oomList.length, 1);
+assert.deepEqual([oomList[0].mem_peak_real_bytes, oomList[0].mem_limit_bytes, oomList[0].error_oom, oomList[0].http_status], [64 * MB, 64 * MB, 1, 500]);
+assert.equal((await get(`/requests?${mq}&error=fatal`)).requests.length, 2);
+assert.equal((await get(`/requests?${mq}&sort=mem`)).requests[0].rid, oomList[0].rid);
+const oomDetail = (await get(`/requests/detail?rid=${encodeURIComponent(oomList[0].rid)}`)).request;
+assert.deepEqual([oomDetail.mem_peak_bytes, oomDetail.mem_usage_bytes, oomDetail.mem_rss_bytes, oomDetail.error_type, oomDetail.error_file, oomDetail.error_line],
+  [34227728, 34220152, 70176768, "E_ERROR", "/app/r.php", 6]);
+assert.match(oomDetail.error_message, /^Allowed memory size of 67108864 bytes exhausted/);
+const memRoute = (await get(`/routes?${mq}`)).routes[0];
+assert.deepEqual([memRoute.route, memRoute.requests, memRoute.errors_5xx, memRoute.ooms, memRoute.mem_max_bytes], ["/reports/{id}", 3, 2, 1, 64 * MB]);
+const memRd = await get(`/routes/detail?${mq}&route=${encodeURIComponent("/reports/{id}")}&method=GET`);
+assert.deepEqual([memRd.summary.ooms, memRd.summary.fatals, memRd.summary.mem_requests], [1, 2, 3]);
+assert.equal(memRd.errors.filter((e) => e.error_oom === 1).length, 1);
+assert.equal(memRd.errors.filter((e) => e.error_type === "E_ERROR").length, 2);
+ok("memory: extension sample over TCP -> peak/limit/rss stored, OOM 500 recognised (1 of 2 fatals), filters, sort by memory, route stats");
+
 // 4b. where the time goes: one request spanning every category, plus the class graph
 const CAT_APP = `e2e-cat${SUFFIX}`;
 const catOut = JSON.parse(execFileSync("python3", ["../tools/send-sample.py", "--cat-fixture", "--suffix", SUFFIX, "--target", UDP], { encoding: "utf8" }));

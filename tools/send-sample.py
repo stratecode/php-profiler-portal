@@ -29,20 +29,22 @@ def pack(meta, folded, ts_ms):
         out.append(cur + tail)
     return out
 
-def request_msg(meta, ts_ms, wall_ns, n_datagrams, http=None):
+def request_msg(meta, ts_ms, wall_ns, n_datagrams, http=None, extra=None):
     """`http` is optional (absent for CLI requests), like in the extension."""
     msg = {"v": 1, "type": "request", "app": meta["app"], "host": meta["host"], "pid": meta["pid"],
            "req": meta["req"], "ts_ms": ts_ms, "wall_ns": wall_ns, "datagrams": n_datagrams}
     if http is not None:
         msg["http"] = http
+    if extra:
+        msg.update(extra)  # "mem" (always sent by the extension) and "error" (fatal requests only)
     return json.dumps(msg, separators=(",", ":"))
 
-def send_request(sock, target, meta, folded, ts_ms=None, drop=0, http=None):
+def send_request(sock, target, meta, folded, ts_ms=None, drop=0, http=None, extra=None):
     """Sends one request. `drop` withholds that many stack datagrams (simulates UDP loss)."""
     ts_ms = ts_ms or int(time.time() * 1000)
     payloads = pack(meta, folded, ts_ms)
     wall = sum(ns for _, ns in folded)
-    msgs = payloads[: len(payloads) - drop] + [request_msg(meta, ts_ms, wall, len(payloads), http)]
+    msgs = payloads[: len(payloads) - drop] + [request_msg(meta, ts_ms, wall, len(payloads), http, extra)]
     for m in msgs:
         sock.sendto(m.encode(), target)
     return wall, len(payloads)
@@ -106,6 +108,25 @@ def synth_http(rng, kind, with_template):
     if rng.random() < 0.3:
         http["headers"] = {"x-request-id": "r-%d" % rng.randint(1, 10**6)}
     return http
+
+MB = 1 << 20
+LIMIT = 128 * MB
+
+def synth_mem(rng, kind, http):
+    """memory_get_peak_usage-like numbers; /search is the hungry one and now and then runs out of memory.
+    Returns (extra fields for the request message, forced 5xx or None)."""
+    base = {0: 8, 1: 5, 2: 22}[kind % 3] * MB
+    peak = max(2 * MB, int(rng.gauss(base, base * 0.3)))
+    peak_real = ((peak + 2 * MB - 1) // (2 * MB)) * 2 * MB
+    extra = {"mem": {"peak_bytes": int(peak * 0.93), "peak_real_bytes": peak_real,
+                     "usage_bytes": int(peak * 0.9), "limit_bytes": LIMIT, "rss_bytes": peak_real + 28 * MB}}
+    if kind % 3 == 2 and rng.random() < 0.04:  # out of memory -> 500
+        extra["mem"].update(peak_bytes=LIMIT - 2 * MB, peak_real_bytes=LIMIT, usage_bytes=LIMIT - 2 * MB)
+        extra["error"] = {"type": "E_ERROR", "file": "/app/src/Search/ResultSet.php", "line": 88,
+                          "message": "Allowed memory size of %d bytes exhausted (tried to allocate %d bytes)" % (LIMIT, 2 * MB)}
+        if http is not None:
+            http["status"] = 500
+    return extra
 
 # Deterministic data for e2e/: totals are asserted exactly.
 FIXTURE_APP = "e2e-app"
@@ -177,7 +198,10 @@ def main():
         app = rng.choices([x for x, _ in apps], [w for _, w in apps])[0]
         meta = {"app": app, "host": "dev-%d" % rng.randint(1, 2), "pid": 1000 + i % 8, "req": i}
         http = None if app == "billing-cli" else synth_http(rng, i, with_template=(app == "shop-web"))
-        send_request(sock, target, meta, synth(rng, i), http=http)
+        extra = synth_mem(rng, i, http)
+        if http is None:
+            extra.pop("error", None)
+        send_request(sock, target, meta, synth(rng, i), http=http, extra=extra)
         if a.rate:
             due = t0 + (i + 1) / a.rate
             time.sleep(max(0, due - time.perf_counter()))

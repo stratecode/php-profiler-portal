@@ -5,7 +5,8 @@
 - [x] TCP/NDJSON ingest and HTTP context (method, route, status, size, query keys, headers); HTTP calls view with 5xx/4xx rates and per-call history
 - [x] Where the time goes: category split (database, external HTTP, file I/O, compile, sleep, PHP), per-route split and a class call graph, derived from the call paths already sent
 - [x] End-to-end test (datagram → Vector → ClickHouse → API/WebSocket → browser)
-- [ ] Memory / GC / peak-RSS message type and dashboard panels (needs extension support)
+- [x] Peak memory, `memory_limit` and fatal/out-of-memory per request (KPIs, per-route p95, request detail)
+- [ ] GC and per-function memory (needs extension support)
 - [ ] SQL message type: slow queries, N+1 detection, normalised statements (needs extension support)
 - [ ] I/O message type (file reads/writes per request)
 - [ ] Import cachegrind / speedscope files produced by the extension (drag & drop)

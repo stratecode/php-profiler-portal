@@ -42,7 +42,9 @@ Everything is bound to `127.0.0.1`: this is a local, single-user tool with no au
 stack_samples(ts, app, host, pid, req, rid, dgram, stack, self_ns, leaf*, depth*)   * materialized
 requests     (ts, app, host, pid, req, rid, wall_ns, datagrams,
               http_method, http_path, http_route, http_route_key, http_status, http_bytes,
-              http_host, http_query, http_query_keys, http_headers)
+              http_host, http_query, http_query_keys, http_headers,
+              mem_peak_bytes, mem_peak_real_bytes, mem_usage_bytes, mem_limit_bytes, mem_rss_bytes,
+              error_type, error_message, error_file, error_line, error_oom)
 ```
 
 Both are `MergeTree`, partitioned by day, ordered by `(app, ts)`, with a 30-day TTL
@@ -59,7 +61,7 @@ All endpoints accept `range` (`5m 15m 1h 6h 24h 7d 30d`) or `from`/`to` (epoch m
 | `GET /api/health` | ClickHouse reachability, connected live clients |
 | `GET /api/apps` | Apps seen, request counts, p95 |
 | `GET /api/overview` | KPIs (count, p50/p95/p99, max, datagram loss) and a gap-filled time series |
-| `GET /api/requests` | Paged request list (`sort=ts\|wall_ns`, `min_ms`, `method`, `status=2xx\|404…`, `route`, `limit`, `offset`) |
+| `GET /api/requests` | Paged request list (`sort=ts\|wall_ns\|mem`, `error=fatal\|oom`, `min_ms`, `method`, `status=2xx\|404…`, `route`, `limit`, `offset`) |
 | `GET /api/requests/detail?rid=` | One request: summary, flame tree, per-function self/inclusive time |
 | `GET /api/routes` | HTTP calls grouped by method + route key: requests, p50/p95/p99, 5xx/4xx, error rate, avg size (`sort=requests\|p95_ns\|errors\|error_rate\|total_ns`, `method`, `q`) |
 | `GET /api/breakdown` | Self time split into database & cache, external HTTP, file I/O, include & compile, sleep and PHP code, plus the heaviest functions of each category. Scope: whole window, `route`+`method`, or one `rid` |

@@ -2,7 +2,7 @@
 import { computed, ref, watch } from "vue";
 import { RouterLink } from "vue-router";
 import { filters, get, type FnRow, type Overview, type RequestRow, type RouteRow } from "../api";
-import { fmtInt, fmtNs, fmtPct } from "../format";
+import { fmtBytes, fmtInt, fmtNs, fmtPct } from "../format";
 import KpiCard from "../components/KpiCard.vue";
 import LineChart from "../components/LineChart.vue";
 import FnTable from "../components/FnTable.vue";
@@ -15,15 +15,17 @@ const ov = ref<Overview>();
 const fns = ref<FnRow[]>([]);
 const slow = ref<RequestRow[]>([]);
 const routes = ref<RouteRow[]>([]);
+const hungry = ref<RequestRow[]>([]);
 const error = ref("");
 
 async function load() {
   try {
-    [ov.value, fns.value, slow.value, routes.value] = await Promise.all([
+    [ov.value, fns.value, slow.value, routes.value, hungry.value] = await Promise.all([
       get<Overview>("/overview"),
       get<{ functions: FnRow[] }>("/functions", { sort: "self_ns", limit: 10 }).then((r) => r.functions),
       get<{ requests: RequestRow[] }>("/requests", { sort: "wall_ns", limit: 8 }).then((r) => r.requests),
       get<{ routes: RouteRow[] }>("/routes", { sort: "requests", limit: 8 }).then((r) => r.routes),
+      get<{ requests: RequestRow[] }>("/requests", { sort: "mem", limit: 8 }).then((r) => r.requests),
     ]);
     error.value = "";
   } catch (e) { error.value = (e as Error).message; }
@@ -47,6 +49,11 @@ const lossPct = computed(() => (k.value && k.value.datagrams_expected ? k.value.
     <KpiCard label="p99" :value="fmtNs(k.p99_ns)" :hint="`max ${fmtNs(k.max_ns)}`" />
     <KpiCard v-if="k.http_requests" label="Server errors" :value="fmtInt(k.errors_5xx)" :tone="k.errors_5xx ? 'bad' : 'good'"
       :hint="`${fmtPct(k.errors_5xx / k.http_requests)} of ${fmtInt(k.http_requests)} HTTP requests · ${fmtInt(k.errors_4xx)} 4xx`" />
+    <KpiCard v-if="k.mem_requests" label="Memory p95" :value="fmtBytes(k.mem_p95_bytes)"
+      :tone="k.mem_max_ratio >= 0.9 ? 'bad' : k.mem_max_ratio >= 0.7 ? 'warn' : undefined"
+      :hint="`max ${fmtBytes(k.mem_max_bytes)}${k.mem_max_ratio ? ' · ' + fmtPct(k.mem_max_ratio) + ' of limit' : ''}`" />
+    <KpiCard v-if="k.mem_requests" label="Out of memory" :value="fmtInt(k.ooms)" :tone="k.ooms ? 'bad' : 'good'"
+      :hint="`${fmtInt(k.fatals)} fatal error${k.fatals === 1 ? '' : 's'} in ${fmtInt(k.mem_requests)} requests with memory data`" />
     <KpiCard label="Datagram loss" :value="fmtPct(lossPct)" :tone="lossPct === 0 ? 'good' : lossPct < 0.02 ? 'warn' : 'bad'"
       :hint="`${fmtInt(k.datagrams_received)} of ${fmtInt(k.datagrams_expected)} received`" />
   </div>
@@ -59,6 +66,15 @@ const lossPct = computed(() => (k.value && k.value.datagrams_expected ? k.value.
         { label: 'p50', color: '#4cc38a', values: ov.series.map((s) => s.p50_ns) },
         { label: 'p95', color: '#f0b429', values: ov.series.map((s) => s.p95_ns) },
         { label: 'p99', color: '#ef5b5b', values: ov.series.map((s) => s.p99_ns) }]" />
+    </div>
+  </div>
+  <div class="grid cols2" style="margin-top:14px" v-if="ov && k?.mem_requests">
+    <div class="panel"><h2>Memory per request (p95 peak, real)</h2>
+      <LineChart :x="x" :format="fmtBytes" :series="[
+        { label: 'p95 peak', color: '#b48ead', values: ov.series.map((s) => s.mem_p95_bytes) }]" />
+    </div>
+    <div class="panel" data-testid="hungry"><h2>Most memory-hungry requests · <RouterLink to="/requests">all</RouterLink></h2>
+      <RequestsTable :rows="hungry" />
     </div>
   </div>
   <div class="grid cols2" style="margin-top:14px">

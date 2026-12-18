@@ -120,3 +120,57 @@ tests:
               assert_eq!(.http_status, 0)
               assert_eq!(.http_headers, {})
               assert_eq!(.http_query_keys, [])
+
+  - name: memory block is flattened and an out-of-memory fatal is recognised
+    inputs:
+      - insert_at: normalize
+        type: vrl
+        source: |
+          . = parse_json!(s'{"v":1,"type":"request","app":"r","host":"vm","pid":3,"req":2,"ts_ms":5,"wall_ns":9,"datagrams":1,"http":{"method":"GET","path":"/r","status":500},"mem":{"peak_bytes":34227728,"peak_real_bytes":67108864,"usage_bytes":34220152,"limit_bytes":67108864,"rss_bytes":70176768},"error":{"type":"E_ERROR","message":"Allowed memory size of 67108864 bytes exhausted (tried to allocate 2097152 bytes)","file":"/app/r.php","line":6}}')
+    outputs:
+      - extract_from: shape_requests
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.mem_peak_real_bytes, 67108864)
+              assert_eq!(.mem_peak_bytes, 34227728)
+              assert_eq!(.mem_usage_bytes, 34220152)
+              assert_eq!(.mem_limit_bytes, 67108864)
+              assert_eq!(.mem_rss_bytes, 70176768)
+              assert_eq!(.error_type, "E_ERROR")
+              assert_eq!(.error_file, "/app/r.php")
+              assert_eq!(.error_line, 6)
+              assert_eq!(.error_oom, 1)
+
+  - name: an uncaught exception is a fatal but not an out-of-memory one; unlimited memory is kept as -1
+    inputs:
+      - insert_at: normalize
+        type: vrl
+        source: |
+          . = parse_json!(s'{"v":1,"type":"request","app":"r","host":"vm","pid":3,"req":3,"ts_ms":5,"wall_ns":9,"datagrams":1,"mem":{"peak_bytes":1,"peak_real_bytes":2,"usage_bytes":1,"limit_bytes":-1},"error":{"type":"E_ERROR","message":"Uncaught Error: Call to undefined function x()","file":"/a.php","line":7}}')
+    outputs:
+      - extract_from: shape_requests
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.error_oom, 0)
+              assert_eq!(.error_type, "E_ERROR")
+              assert_eq!(.mem_limit_bytes, -1)
+              assert_eq!(.mem_rss_bytes, 0)
+
+  - name: requests from producers without memory data keep zeros and no error
+    inputs:
+      - insert_at: normalize
+        type: vrl
+        source: |
+          . = parse_json!(s'{"v":1,"type":"request","app":"r","host":"vm","pid":3,"req":4,"ts_ms":5,"wall_ns":9,"datagrams":1}')
+    outputs:
+      - extract_from: shape_requests
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.mem_peak_bytes, 0)
+              assert_eq!(.mem_limit_bytes, 0)
+              assert_eq!(.error_type, "")
+              assert_eq!(.error_message, "")
+              assert_eq!(.error_oom, 0)

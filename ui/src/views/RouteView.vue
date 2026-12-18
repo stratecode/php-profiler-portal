@@ -2,7 +2,7 @@
 import { computed, ref } from "vue";
 import { RouterLink, useRoute } from "vue-router";
 import { get } from "../api";
-import { fmtDateTime, fmtInt, fmtNs, fmtPct } from "../format";
+import { fmtBytes, fmtDateTime, fmtInt, fmtNs, fmtPct } from "../format";
 import KpiCard from "../components/KpiCard.vue";
 import LineChart from "../components/LineChart.vue";
 import TimeBreakdown from "../components/TimeBreakdown.vue";
@@ -11,12 +11,12 @@ import StatusChip from "../components/StatusChip.vue";
 
 interface Detail {
   summary: Record<string, number>; step: number;
-  series: { t: number; requests: number; p50_ns: number; p95_ns: number; errors: number; client_errors: number }[];
+  series: { t: number; requests: number; p50_ns: number; p95_ns: number; errors: number; client_errors: number; mem_p95_bytes: number }[];
   statuses: { status: number; requests: number; p95_ns: number }[];
   paths: { path: string; requests: number; avg_ns: number }[];
   query_keys: { key: string; requests: number }[];
   slowest: { rid: string; ts: string; wall_ns: number; status: number; path: string }[];
-  errors: { rid: string; ts: string; wall_ns: number; status: number; path: string }[];
+  errors: { rid: string; ts: string; wall_ns: number; status: number; path: string; error_type: string; error_oom: number; error_message: string }[];
 }
 const route = useRoute();
 const method = computed(() => String(route.query.method ?? ""));
@@ -39,6 +39,10 @@ const s = computed(() => d.value?.summary ?? {});
       <KpiCard label="Total time" :value="fmtNs(s.total_ns ?? 0)" />
       <KpiCard label="5xx" :value="fmtInt(s.errors_5xx ?? 0)" :tone="s.errors_5xx ? 'bad' : 'good'" :hint="fmtPct((s.errors_5xx ?? 0) / Math.max(1, s.requests ?? 1)) + ' of requests'" />
       <KpiCard label="4xx" :value="fmtInt(s.errors_4xx ?? 0)" :tone="s.errors_4xx ? 'warn' : 'good'" />
+      <KpiCard v-if="s.mem_requests" label="Memory p95" :value="fmtBytes(s.mem_p95_bytes ?? 0)"
+        :tone="(s.mem_max_ratio ?? 0) >= 0.9 ? 'bad' : (s.mem_max_ratio ?? 0) >= 0.7 ? 'warn' : undefined"
+        :hint="`max ${fmtBytes(s.mem_max_bytes ?? 0)}${s.mem_max_ratio ? ' · ' + fmtPct(s.mem_max_ratio) + ' of limit' : ''}`" />
+      <KpiCard v-if="s.mem_requests" label="Out of memory" :value="fmtInt(s.ooms ?? 0)" :tone="s.ooms ? 'bad' : 'good'" />
     </div>
     <div class="panel" style="margin-top:14px" data-testid="route-breakdown-panel"><h2>Where the time goes</h2>
       <TimeBreakdown :scope="{ route: key, method }" />
@@ -55,6 +59,9 @@ const s = computed(() => d.value?.summary ?? {});
           { label: 'p50', color: '#4cc38a', values: d.series.map((p) => p.p50_ns) },
           { label: 'p95', color: '#f0b429', values: d.series.map((p) => p.p95_ns) }]" />
       </div>
+    </div>
+    <div class="panel" style="margin-top:14px" v-if="s.mem_requests"><h2>Memory over time (p95 peak, real)</h2>
+      <LineChart :x="x" :format="fmtBytes" :series="[{ label: 'p95 peak', color: '#b48ead', values: d.series.map((p) => p.mem_p95_bytes) }]" />
     </div>
     <div class="grid cols2" style="margin-top:14px">
       <div class="panel"><h2>Status codes</h2>
@@ -77,7 +84,7 @@ const s = computed(() => d.value?.summary ?? {});
       </div>
       <div class="panel"><h2>Latest 5xx</h2>
         <table data-testid="route-errors"><tbody>
-          <tr v-for="r in d.errors" :key="r.rid"><td><RouterLink :to="{ name: 'request', params: { rid: r.rid } }">{{ fmtDateTime(r.ts) }}</RouterLink></td><td><StatusChip :status="r.status" /></td><td class="mono wrap">{{ r.path }}</td><td class="num">{{ fmtNs(r.wall_ns) }}</td></tr>
+          <tr v-for="r in d.errors" :key="r.rid"><td><RouterLink :to="{ name: 'request', params: { rid: r.rid } }">{{ fmtDateTime(r.ts) }}</RouterLink></td><td><StatusChip :status="r.status" /> <span v-if="r.error_oom" class="chip server">OOM</span><span v-else-if="r.error_type" class="chip server" :title="r.error_message">fatal</span></td><td class="mono wrap">{{ r.path }}</td><td class="num">{{ fmtNs(r.wall_ns) }}</td></tr>
           <tr v-if="!d.errors.length"><td class="empty">No server errors in this range.</td></tr>
         </tbody></table>
       </div>

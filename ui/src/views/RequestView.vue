@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import { get, type FlameNode, type FnRow, type HttpMeta } from "../api";
-import { fmtDateTime, fmtInt, fmtNs } from "../format";
+import { fmtBytes, fmtDateTime, fmtInt, fmtNs, fmtPct } from "../format";
 import FlameGraph from "../components/FlameGraph.vue";
 import FnTable from "../components/FnTable.vue";
 import TimeBreakdown from "../components/TimeBreakdown.vue";
@@ -29,6 +29,24 @@ get<Detail>("/requests/detail", { rid: props.rid }, false).then((r) => (d.value 
       <template v-else><span class="err">Request summary not received</span> — stacks only ({{ fmtNs(d.total_ns) }})</template>
       · measured {{ fmtNs(d.total_ns) }} in {{ fmtInt(d.functions.length) }} functions
     </div>
+    <div class="panel" style="margin-bottom:14px" v-if="d.request?.error_type" data-testid="fatal-meta">
+      <h2>Fatal error</h2>
+      <div><span class="chip server">{{ d.request.error_oom ? "Out of memory" : d.request.error_type }}</span>
+        <span class="mono muted"> {{ d.request.error_file }}:{{ d.request.error_line }}</span></div>
+      <pre class="mono wrap" style="margin:8px 0 0">{{ d.request.error_message }}</pre>
+    </div>
+    <div class="panel" style="margin-bottom:14px" v-if="d.request?.mem_peak_real_bytes" data-testid="mem-meta">
+      <h2>Memory</h2>
+      <div class="memrow">
+        <div class="bar" v-if="d.request.mem_limit_bytes > 0" style="width:260px;height:10px">
+          <i :style="{ width: Math.min(100, (d.request.mem_peak_real_bytes / d.request.mem_limit_bytes) * 100) + '%', background: d.request.mem_peak_real_bytes / d.request.mem_limit_bytes >= 0.9 ? 'var(--bad)' : 'var(--accent)' }" />
+        </div>
+        <span>peak (real) <b>{{ fmtBytes(d.request.mem_peak_real_bytes) }}</b>
+          <template v-if="d.request.mem_limit_bytes > 0"> of {{ fmtBytes(d.request.mem_limit_bytes) }} ({{ fmtPct(d.request.mem_peak_real_bytes / d.request.mem_limit_bytes) }})</template>
+          <template v-else-if="d.request.mem_limit_bytes === -1"> · memory_limit unlimited</template></span>
+        <span class="muted">peak used {{ fmtBytes(d.request.mem_peak_bytes) }} · at end {{ fmtBytes(d.request.mem_usage_bytes) }}<template v-if="d.request.mem_rss_bytes"> · RSS {{ fmtBytes(d.request.mem_rss_bytes) }}</template></span>
+      </div>
+    </div>
     <div class="panel" style="margin-bottom:14px" v-if="d.request?.http_method" data-testid="http-meta">
       <h2>HTTP</h2>
       <div class="mono"><StatusChip :status="d.request.http_status" /> <span class="method">{{ d.request.http_method }}</span> {{ d.request.http_path }}
@@ -52,3 +70,7 @@ get<Detail>("/requests/detail", { rid: props.rid }, false).then((r) => (d.value 
     <div class="panel" style="margin-top:14px"><h2>Functions</h2><FnTable :rows="d.functions.slice(0, 50)" :total="d.total_ns" /></div>
   </template>
 </template>
+
+<style scoped>
+.memrow { display: flex; gap: 18px; align-items: center; flex-wrap: wrap; }
+</style>
