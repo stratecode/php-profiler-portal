@@ -93,7 +93,7 @@ headers, and strips its own trigger parameter. The portal **stores whatever it r
 | `error.message` | `error_message` | Truncated to 512 bytes. |
 | – | `error_oom` | `1` when the message starts with `Allowed memory size of`, set by the portal. An uncaught exception is also an `E_ERROR` but not an OOM. |
 
-A kernel OOM-killer `SIGKILL` leaves no PHP error: it can only be noticed as a missing request. When the datagram
+A kernel OOM-killer `SIGKILL` leaves no PHP error: it can only be noticed as a missing request. The same happens on PHP before 8.2 (checked on 7.4, 8.0 and 8.1): an out-of-memory fatal skips module shutdown, so the extension sends no message at all for that request. From 8.2 the OOM arrives with `error`. When the datagram
 would not fit, the extension drops `http` first and then `error`, never `mem`.
 
 ## Request identity and loss accounting
