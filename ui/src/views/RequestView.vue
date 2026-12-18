@@ -32,7 +32,7 @@ get<Detail>("/requests/detail", { rid: props.rid }, false).then((r) => (d.value 
     <div class="panel" style="margin-bottom:14px" v-if="d.request?.error_type" data-testid="fatal-meta">
       <h2>Fatal error</h2>
       <div><span class="chip server">{{ d.request.error_oom ? "Out of memory" : d.request.error_type }}</span>
-        <span class="mono muted"> {{ d.request.error_file }}:{{ d.request.error_line }}</span></div>
+        <span class="mono muted">&nbsp;{{ d.request.error_file }}:{{ d.request.error_line }}</span></div>
       <pre class="mono wrap" style="margin:8px 0 0">{{ d.request.error_message }}</pre>
     </div>
     <div class="panel" style="margin-bottom:14px" v-if="d.request?.mem_peak_real_bytes" data-testid="mem-meta">

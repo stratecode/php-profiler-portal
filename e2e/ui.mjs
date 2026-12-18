@@ -139,6 +139,21 @@ await page.waitForFunction(() => document.querySelectorAll('[data-testid="live-l
 await page.screenshot({ path: "../e2e-artifacts/live.png" });
 step("live view: new requests appear without reloading");
 
+// Filter: only server errors. The filter is applied by the server, so nothing else is even sent.
+await page.getByRole("button", { name: "clear", exact: true }).click();
+await page.selectOption('[data-testid="live-status"]', "5xx");
+await page.waitForSelector('[data-testid="live-clear-filters"]');
+await page.waitForTimeout(900); // debounce + round trip
+execFileSync("python3", ["../tools/send-sample.py", "--fixture", "--suffix", SUFFIX], { stdio: "ignore" });
+await page.waitForFunction(() => document.querySelectorAll('[data-testid="live-list"] tbody tr a').length === 1, null, { timeout: 15000 });
+await page.waitForTimeout(1500);
+assert.equal(await page.locator('[data-testid="live-list"] tbody tr a').count(), 1);
+assert.match(await page.textContent('[data-testid="live-list"] tbody tr'), /500/);
+await page.screenshot({ path: "../e2e-artifacts/live-filtered.png" });
+await page.click('[data-testid="live-clear-filters"]');
+assert.equal(await page.inputValue('[data-testid="live-status"]'), "");
+step("live filters: with status 5xx only the 500 of three new requests is shown; filters clear again");
+
 await page.click('nav a[href="/flame"]');
 await page.waitForSelector('[data-testid="flame"] svg g');
 step("aggregate flame graph renders");

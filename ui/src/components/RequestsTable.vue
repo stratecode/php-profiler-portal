@@ -5,20 +5,20 @@ import { fmtDateTime, fmtNs } from "../format";
 import StatusChip from "./StatusChip.vue";
 import MemChip from "./MemChip.vue";
 
-defineProps<{ rows: RequestRow[]; showLoss?: boolean }>();
+defineProps<{ rows: RequestRow[]; showLoss?: boolean; compact?: boolean }>();
 const lost = (r: RequestRow) => Math.max(0, r.datagrams - (r.datagrams_received ?? r.datagrams));
 </script>
 <template>
   <table data-testid="req-table">
-    <thead><tr><th>Time</th><th>App</th><th>Call</th><th>Status</th><th class="num">Peak memory</th><th>Host</th><th class="num">PID</th><th class="num">Req #</th><th class="num">Wall time</th><th v-if="showLoss" class="num">Datagrams</th></tr></thead>
+    <thead><tr><th>Time</th><th v-if="!compact">App</th><th>Call</th><th>Status</th><th class="num">Peak memory</th><th v-if="!compact">Host</th><th v-if="!compact" class="num">PID</th><th v-if="!compact" class="num">Req #</th><th class="num">Wall time</th><th v-if="showLoss" class="num">Datagrams</th></tr></thead>
     <tbody>
       <tr v-for="r in rows" :key="r.rid + r.ts">
         <td><RouterLink :to="{ name: 'request', params: { rid: r.rid } }">{{ fmtDateTime(r.ts) }}</RouterLink></td>
-        <td>{{ r.app }}</td>
+        <td v-if="!compact">{{ r.app }}</td>
         <td class="wrap mono"><template v-if="r.http_method"><span class="method">{{ r.http_method }}</span> {{ r.http_route_key || r.http_path }}</template><span v-else class="muted">cli</span></td>
         <td><StatusChip :status="r.http_status" /> <span v-if="r.error_oom" class="chip server" title="Allowed memory size exhausted" data-testid="oom-chip">OOM</span><span v-else-if="r.error_type" class="chip server" :title="r.error_type">fatal</span></td>
         <td class="num"><MemChip :peak="r.mem_peak_real_bytes" :limit="r.mem_limit_bytes" /></td>
-        <td class="muted">{{ r.host }}</td><td class="num">{{ r.pid }}</td><td class="num">{{ r.req }}</td>
+        <td v-if="!compact" class="muted">{{ r.host }}</td><td v-if="!compact" class="num">{{ r.pid }}</td><td v-if="!compact" class="num">{{ r.req }}</td>
         <td class="num">{{ fmtNs(r.wall_ns) }}</td>
         <td v-if="showLoss" class="num" :class="{ err: lost(r) > 0 }">{{ r.datagrams_received ?? "?" }}/{{ r.datagrams }}</td>
       </tr>

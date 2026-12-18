@@ -26,7 +26,7 @@ const related = (name: string) => !hot.value || name === hot.value || edges.valu
   <div class="cg" data-testid="class-graph">
     <p v-if="!graph.nodes.length" class="empty">No classes in this scope.</p>
     <div v-else class="scroll">
-      <svg :viewBox="`${-pad} ${-pad} ${L.width + pad * 2} ${L.height + pad * 2}`" width="100%" :style="{ minWidth: Math.min(L.width + pad * 2, 1000) + 'px' }" role="img" aria-label="Class call graph">
+      <svg :viewBox="`${-pad} ${-pad} ${L.width + pad * 2} ${L.height + pad * 2}`" width="100%" :style="{ minWidth: Math.min(L.width + pad * 2, 1000) + 'px', maxWidth: (L.width + pad * 2) * 1.3 + 'px' }" role="img" aria-label="Class call graph">
         <g fill="none">
           <path v-for="e in edges" :key="e.from + '>' + e.to" :d="path(e.from, e.to)" data-testid="cg-edge"
             stroke="var(--muted)" :stroke-width="1 + 9 * Math.sqrt(e.ns / maxNs)"

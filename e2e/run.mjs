@@ -223,6 +223,37 @@ assert.equal(edge("Ctl", "Gw").ns, 350_000);
 assert.equal(edge("{main}", "Ctl").ns, 1_550_000);
 ok("breakdown: db 600µs / http 300µs / io 150µs / compile 100µs / sleep 50µs / php 450µs (request, route and app scope); class graph edges carry the right time");
 
+// 4c. live filters, applied by the server: URL, HTTP method, class or method (call paths), changed on the fly
+const LIVE_APP = `e2e-cat${SUFFIX}-live`;
+const lf = (extra) => {
+  const events = [];
+  const ws = new WebSocket(`${API.replace("http", "ws")}/api/ws?${new URLSearchParams({ app: LIVE_APP, ...extra })}`);
+  ws.onmessage = (m) => events.push(JSON.parse(m.data));
+  return { ws, events, ready: new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error("ws error")); }) };
+};
+const fUrl = lf({ url: "/CAT/" }), fFn = lf({ fn: "pdostatement::execute" }), fMiss = lf({ fn: "NoSuchClass" }), fPost = lf({ method: "post" });
+const fAnd = lf({ url: "cat", fn: "curl_exec", status: "2xx" }), fStatus = lf({ status: "5xx" });
+await Promise.all([fUrl, fFn, fMiss, fPost, fAnd, fStatus].map((l) => l.ready));
+const sendCat = () => execFileSync("python3", ["../tools/send-sample.py", "--cat-fixture", "--suffix=" + SUFFIX + "-live", "--target", UDP]);
+sendCat();
+const rids = (l) => l.events.filter((e) => e.type === "request").map((e) => e.data.rid);
+await until("url filter", () => rids(fUrl).length === 1);
+await until("class/method filter", () => rids(fFn).length === 1);
+await until("combined filter", () => rids(fAnd).length === 1);
+await new Promise((r) => setTimeout(r, 4000)); // misses are decided once every datagram is stored
+assert.deepEqual([rids(fMiss).length, rids(fPost).length, rids(fStatus).length], [0, 0, 0]);
+assert.equal(rids(fUrl)[0], rids(fFn)[0]);
+// change filters on the fly: the silent sockets now ask for what the next request contains
+fMiss.ws.send(JSON.stringify({ type: "filter", filter: { app: LIVE_APP, fn: "Gw::call" } }));
+fPost.ws.send(JSON.stringify({ type: "filter", filter: { app: LIVE_APP, method: "get", status: "200" } }));
+await until("filter ack", () => fMiss.events.some((e) => e.type === "filter") && fPost.events.some((e) => e.type === "filter"));
+await new Promise((r) => setTimeout(r, 1100)); // distinct ts_ms -> distinct rid
+sendCat();
+await until("filter changed on the fly", () => rids(fMiss).length === 1 && rids(fPost).length === 1);
+assert.equal(rids(fUrl).length, 2);
+for (const l of [fUrl, fFn, fMiss, fPost, fAnd, fStatus]) l.ws.close();
+ok("live filters: url / class+method / method / status / combined, applied server-side; filters change on the fly; non-matching requests are never sent");
+
 // 5. validation + safety
 assert.equal((await fetch(`${API}/api/overview?range=nope`)).status, 400);
 assert.equal((await fetch(`${API}/internal/events`, { method: "POST", body: "{}" })).status, 401);
