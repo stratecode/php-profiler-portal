@@ -8,6 +8,7 @@ export const router = createRouter({
     { path: "/requests/:rid", name: "request", component: () => import("./views/RequestView.vue"), props: true },
     { path: "/routes", name: "routes", component: () => import("./views/RoutesView.vue") },
     { path: "/route", name: "route", component: () => import("./views/RouteView.vue") },
+    { path: "/classes", name: "classes", component: () => import("./views/ClassesView.vue") },
     { path: "/functions", name: "functions", component: () => import("./views/FunctionsView.vue") },
     { path: "/function", name: "function", component: () => import("./views/FunctionView.vue") },
     { path: "/flame", name: "flame", component: () => import("./views/FlameView.vue") },

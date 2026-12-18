@@ -62,6 +62,9 @@ All endpoints accept `range` (`5m 15m 1h 6h 24h 7d 30d`) or `from`/`to` (epoch m
 | `GET /api/requests` | Paged request list (`sort=ts\|wall_ns`, `min_ms`, `method`, `status=2xx\|404…`, `route`, `limit`, `offset`) |
 | `GET /api/requests/detail?rid=` | One request: summary, flame tree, per-function self/inclusive time |
 | `GET /api/routes` | HTTP calls grouped by method + route key: requests, p50/p95/p99, 5xx/4xx, error rate, avg size (`sort=requests\|p95_ns\|errors\|error_rate\|total_ns`, `method`, `q`) |
+| `GET /api/breakdown` | Self time split into database & cache, external HTTP, file I/O, include & compile, sleep and PHP code, plus the heaviest functions of each category. Scope: whole window, `route`+`method`, or one `rid` |
+| `GET /api/breakdown/routes` | The same split for the heaviest HTTP calls (`limit`, `method`) |
+| `GET /api/classes` | Class-to-class call graph with the time below every edge (same scope as `/api/breakdown`; 30 heaviest classes) |
 | `GET /api/routes/detail?method=&route=` | One call over time: series (requests, p50/p95, 5xx), status split, concrete paths, query parameters seen, slowest requests, latest 5xx |
 | `GET /api/functions` | Top functions (`sort=self_ns\|incl_ns\|requests`, `q` filter) |
 | `GET /api/functions/detail?name=` | Callers, callees, requests where the function costs most |

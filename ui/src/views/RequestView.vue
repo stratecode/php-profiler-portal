@@ -4,6 +4,8 @@ import { get, type FlameNode, type FnRow, type HttpMeta } from "../api";
 import { fmtDateTime, fmtInt, fmtNs } from "../format";
 import FlameGraph from "../components/FlameGraph.vue";
 import FnTable from "../components/FnTable.vue";
+import TimeBreakdown from "../components/TimeBreakdown.vue";
+import ScopedClassGraph from "../components/ScopedClassGraph.vue";
 import StatusChip from "../components/StatusChip.vue";
 import { RouterLink } from "vue-router";
 
@@ -42,6 +44,10 @@ get<Detail>("/requests/detail", { rid: props.rid }, false).then((r) => (d.value 
         <tr v-for="(v, k) in d.request.http_headers" :key="k"><td class="mono muted">{{ k }}</td><td class="mono wrap">{{ v }}</td></tr>
       </tbody></table>
     </div>
+    <div class="panel" style="margin-bottom:14px" data-testid="req-breakdown"><h2>Where the time went</h2>
+      <TimeBreakdown :scope="{ rid }" />
+    </div>
+    <div class="panel" style="margin-bottom:14px"><h2>Classes involved</h2><ScopedClassGraph :scope="{ rid }" /></div>
     <div class="panel"><h2>Flame graph</h2><FlameGraph :root="d.flame" /></div>
     <div class="panel" style="margin-top:14px"><h2>Functions</h2><FnTable :rows="d.functions.slice(0, 50)" :total="d.total_ns" /></div>
   </template>

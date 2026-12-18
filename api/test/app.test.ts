@@ -41,6 +41,19 @@ describe("api", () => {
     expect(calls[0]!.sql).not.toContain("DROP");
     expect(calls[0]!.sql).not.toContain("1=1");
   });
+  it("breakdown and classes bind scope filters as parameters and answer on empty data", async () => {
+    calls.length = 0;
+    const b = (await app.server.inject({ url: "/api/breakdown", query: { route: "/x' OR 1=1 --", method: "GET" } })).json();
+    expect(b.total_ns).toBe(0);
+    expect(b.categories.map((c: { key: string }) => c.key)).toEqual(["db", "http", "io", "compile", "wait", "php"]);
+    expect(calls[0]!.params.route).toBe("/x' OR 1=1 --");
+    expect(calls[0]!.sql).not.toContain("1=1");
+    expect(calls[0]!.sql).toContain("multiIf(");
+    const g = (await app.server.inject({ url: "/api/classes", query: { rid: "h:1:1:0" } })).json();
+    expect(g).toMatchObject({ total_ns: 0, nodes: [], edges: [] });
+    expect((await app.server.inject("/api/breakdown/routes?limit=0")).statusCode).toBe(400);
+    expect((await app.server.inject("/api/breakdown/routes")).json()).toEqual({ routes: [] });
+  });
   it("overview fills empty buckets", async () => {
     const r = (await app.server.inject("/api/overview?range=15m")).json();
     expect(r.series.length).toBeGreaterThan(10);

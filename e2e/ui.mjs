@@ -63,6 +63,42 @@ assert.match(await page.textContent('[data-testid="http-meta"]'), /500.*GET.*\/o
 await page.screenshot({ path: "../e2e-artifacts/request-http.png" });
 step("requests filtered by 5xx -> request detail shows the HTTP block");
 
+// Time categories and class graph, on the app that spans every category
+const CAT = `e2e-cat${SUFFIX}`;
+await page.waitForFunction((a) => [...document.querySelectorAll('[data-testid="app-select"] option')].some((o) => o.value === a), CAT);
+await page.click('nav a[href="/"]');
+await page.selectOption('[data-testid="app-select"]', CAT);
+await page.waitForFunction(() => document.querySelector('[data-testid="cat-bar"] li[data-cat="db"] .mono')?.textContent?.includes("600.0 µs"));
+const legend = await page.locator('[data-testid="cat-bar"] li').first().evaluate((el) => el.parentElement.textContent.replace(/\s+/g, " "));
+assert.match(legend, /Database & cache 600\.0 µs · 36\.4%.*External HTTP & sockets 300\.0 µs · 18\.2%.*File I\/O 150\.0 µs.*Include & compile 100\.0 µs.*Sleep 50\.0 µs.*PHP code 450\.0 µs · 27\.3%/);
+assert.match(await page.textContent('[data-testid="cat-tops"]'), /PDOStatement::execute.*600\.0 µs/s);
+await page.waitForSelector('[data-testid="route-breakdown"] tbody tr');
+assert.match(await page.textContent('[data-testid="route-breakdown"]'), /GET\s*\/cat\/\{id\}.*1\.65 ms/s);
+await page.screenshot({ path: "../e2e-artifacts/dashboard-breakdown.png" });
+step("dashboard: time split db 36.4% / http 18.2% / io / compile / sleep / php 27.3%, top DB function and per-route bar");
+
+await page.click('nav a[href="/classes"]');
+await page.waitForSelector('[data-testid="cg-node"]');
+const nodes = await page.locator('[data-testid="cg-node"]').evaluateAll((els) => els.map((e) => [e.textContent.split("\n")[0].slice(0, 20), e.dataset.cat]));
+assert.ok(nodes.some(([t, c]) => t.startsWith("PDOStatement") && c === "db"), JSON.stringify(nodes));
+assert.ok(nodes.some(([t]) => t.startsWith("Ctl")));
+assert.ok((await page.locator('[data-testid="cg-edge"]').count()) >= 5);
+await page.screenshot({ path: "../e2e-artifacts/classes.png" });
+step("classes: call graph with PDOStatement coloured as database and >= 5 weighted edges");
+
+await page.click('nav a[href="/routes"]');
+await page.locator('[data-testid="routes-table"] tbody tr a').first().click();
+await page.waitForSelector('[data-testid="route-breakdown-panel"] [data-testid="cat-bar"]');
+await page.waitForSelector('[data-testid="class-graph"] [data-testid="cg-node"]');
+await page.screenshot({ path: "../e2e-artifacts/route-breakdown.png" });
+await page.click('nav a[href="/requests"]');
+await page.locator('[data-testid="req-table"] tbody tr a').first().click();
+await page.waitForSelector('[data-testid="req-breakdown"] [data-testid="cat-bar"] li[data-cat="http"]');
+await page.waitForSelector('[data-testid="class-graph"] [data-testid="cg-node"]');
+await page.screenshot({ path: "../e2e-artifacts/request-breakdown.png" });
+step("route and request detail show the time split and the class graph");
+await page.selectOption('[data-testid="app-select"]', APP);
+
 await page.click('nav a[href="/functions"]');
 await page.fill('[data-testid="fn-filter"]', "a");
 await page.waitForFunction(() => document.querySelectorAll('[data-testid="fn-table"] tbody tr').length >= 1);

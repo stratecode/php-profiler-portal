@@ -3,6 +3,7 @@
 - [x] Docker stack: Vector → ClickHouse ← API (REST + WebSocket) ← Vue UI
 - [x] `stacks` + `request` messages (flame graph, hot functions, latency, loss accounting)
 - [x] TCP/NDJSON ingest and HTTP context (method, route, status, size, query keys, headers); HTTP calls view with 5xx/4xx rates and per-call history
+- [x] Where the time goes: category split (database, external HTTP, file I/O, compile, sleep, PHP), per-route split and a class call graph, derived from the call paths already sent
 - [x] End-to-end test (datagram → Vector → ClickHouse → API/WebSocket → browser)
 - [ ] Memory / GC / peak-RSS message type and dashboard panels (needs extension support)
 - [ ] SQL message type: slow queries, N+1 detection, normalised statements (needs extension support)
