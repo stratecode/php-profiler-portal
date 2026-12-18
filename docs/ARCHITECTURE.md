@@ -71,6 +71,6 @@ All endpoints accept `range` (`5m 15m 1h 6h 24h 7d 30d`) or `from`/`to` (epoch m
 | `GET /api/functions` | Top functions (`sort=self_ns\|incl_ns\|requests`, `q` filter) |
 | `GET /api/functions/detail?name=` | Callers, callees, requests where the function costs most |
 | `GET /api/flame` | Aggregate flame tree for the range |
-| `WS /api/ws?app=` | `{"type":"hello"}` then `{"type":"request","data":{…}}` for every ingested request |
+| `WS /api/ws?app=&url=&method=&status=&fn=` | `{"type":"hello","filter":{…}}` then `{"type":"request","data":{…}}` for every ingested request that matches the filter. `url`: substring of path or route key; `method`: HTTP method; `status`: `5xx` or `404`; `fn`: substring of any frame of the call paths, i.e. a class or a method. Send `{"type":"filter","filter":{…}}` to change it without reconnecting (answered with `{"type":"filter"}`). The `fn` filter looks the call paths up in ClickHouse (they are stored ~1 s after the summary arrives), at most 64 lookups in flight |
 
 User input reaches ClickHouse only as bound query parameters.

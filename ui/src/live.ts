@@ -1,7 +1,7 @@
 import { reactive } from "vue";
 import { filters, type RequestRow } from "./api";
 
-export const live = reactive({ connected: false, recent: [] as RequestRow[], paused: false });
+export const live = reactive({ connected: false });
 let ws: WebSocket | undefined;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let debounce: ReturnType<typeof setTimeout> | undefined;
@@ -21,12 +21,8 @@ export function connectLive(): void {
   ws.onmessage = (m) => {
     const msg = JSON.parse(m.data as string);
     if (msg.type !== "request") return;
-    const row = msg.data as RequestRow;
+    const row = msg.data as RequestRow; // nudges the other views; the Live view has its own, filtered socket
     if (filters.app && row.app !== filters.app) return;
-    if (!live.paused) {
-      live.recent.unshift(row);
-      if (live.recent.length > 300) live.recent.length = 300;
-    }
     clearTimeout(debounce);
     debounce = setTimeout(() => filters.tick++, 1500);
   };

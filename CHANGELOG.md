@@ -8,5 +8,6 @@
 - "Where the time goes": time split by category (database & cache, external HTTP, file I/O, include & compile, sleep, PHP code) on the dashboard, route and request detail, per-route bars, and a class call graph (Classes view). See ADR 0003.
 - Donut chart of the time split next to the category legend.
 - Memory per request: peak/limit/RSS from `request.mem`, fatal errors from `request.error`, out-of-memory detection; dashboard KPIs and chart, most memory-hungry requests, per-route memory p95 and OOM count, request detail with memory bar and fatal message, `error=fatal|oom` filter.
+- Live view filters by URL/route, HTTP method, status and class or method, applied by the server over the WebSocket (changeable without reconnecting).
 - ClickHouse migrations applied by a `migrate` service (existing volumes keep their data).
 - Datagram loss accounting, synthetic traffic generator, Vector unit tests, API unit tests, end-to-end test.

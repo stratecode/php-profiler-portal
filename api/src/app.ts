@@ -2,7 +2,7 @@ import Fastify, { type FastifyInstance } from "fastify";
 import websocket from "@fastify/websocket";
 import type { Config } from "./config.js";
 import type { Store } from "./db.js";
-import { LiveHub, type LiveRequest } from "./live.js";
+import { LiveHub, parseFilter, type LiveRequest } from "./live.js";
 import { BadRange, buckets, chTime, parseRange, type TimeRange } from "./range.js";
 import { categorySql, classGraph, summarize, type CategoryRow } from "./breakdown.js";
 import { buildFlame, functionDetail, functionStats, type FoldedRow } from "./flame.js";
@@ -25,7 +25,21 @@ export interface App {
 
 export async function buildApp(cfg: Config, store: Store): Promise<App> {
   const server = Fastify({ logger: process.env.LOG_LEVEL !== "silent" ? { level: process.env.LOG_LEVEL ?? "info" } : false });
-  const hub = new LiveHub();
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  // Live filter on class/method: the call paths reach ClickHouse ~1 s after the request summary reaches us.
+  const hub = new LiveHub(async (ev, term) => {
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const [r] = await store.query<{ got: number; hits: number }>(
+        `SELECT uniqExact(dgram) AS got, countIf(positionCaseInsensitive(stack, {t:String}) > 0) AS hits
+         FROM stack_samples WHERE rid = {rid:String}`,
+        { t: term, rid: ev.rid },
+      );
+      if (Number(r?.hits) > 0) return true;
+      if (Number(r?.got) >= (ev.datagrams || 1)) return false; // every datagram is stored and none matches
+      await sleep(600);
+    }
+    return false;
+  });
   await server.register(websocket);
 
   server.setErrorHandler((err: Error & { statusCode?: number; validation?: unknown }, req, reply) => {
@@ -460,7 +474,7 @@ export async function buildApp(cfg: Config, store: Store): Promise<App> {
   // --- live feed ---------------------------------------------------------
   server.get("/api/ws", { websocket: true }, (socket, req) => {
     const url = new URL(req.url, "http://x");
-    hub.add(socket, url.searchParams.get("app") ?? undefined);
+    hub.add(socket, parseFilter(Object.fromEntries(url.searchParams)));
   });
 
   // Vector pushes freshly stored requests here (NDJSON). Not proxied by the UI container.

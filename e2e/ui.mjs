@@ -57,6 +57,7 @@ await page.click('nav a[href="/requests"]');
 await page.waitForURL("**/requests");
 await page.selectOption('[data-testid="status-filter"]', "5xx");
 await page.waitForFunction(() => document.querySelectorAll('[data-testid="req-table"] tbody tr a').length === 1);
+assert.equal(await page.textContent('[data-testid="req-table"] tbody tr [data-testid="real-url"]'), "/orders/12"); // under the grouped route
 await page.locator('[data-testid="req-table"] tbody tr a').first().click();
 await page.waitForSelector('[data-testid="http-meta"]');
 assert.match(await page.textContent('[data-testid="http-meta"]'), /500.*GET.*\/orders\/12/s);
@@ -138,6 +139,21 @@ execFileSync("python3", ["../tools/send-sample.py", "--fixture", "--suffix", SUF
 await page.waitForFunction(() => document.querySelectorAll('[data-testid="live-list"] tbody tr a').length >= 3, null, { timeout: 15000 });
 await page.screenshot({ path: "../e2e-artifacts/live.png" });
 step("live view: new requests appear without reloading");
+
+// Filter: only server errors. The filter is applied by the server, so nothing else is even sent.
+await page.getByRole("button", { name: "clear", exact: true }).click();
+await page.selectOption('[data-testid="live-status"]', "5xx");
+await page.waitForSelector('[data-testid="live-clear-filters"]');
+await page.waitForTimeout(900); // debounce + round trip
+execFileSync("python3", ["../tools/send-sample.py", "--fixture", "--suffix", SUFFIX], { stdio: "ignore" });
+await page.waitForFunction(() => document.querySelectorAll('[data-testid="live-list"] tbody tr a').length === 1, null, { timeout: 15000 });
+await page.waitForTimeout(1500);
+assert.equal(await page.locator('[data-testid="live-list"] tbody tr a').count(), 1);
+assert.match(await page.textContent('[data-testid="live-list"] tbody tr'), /\/orders\/\{id\}\s*\/orders\/12.*500/s);
+await page.screenshot({ path: "../e2e-artifacts/live-filtered.png" });
+await page.click('[data-testid="live-clear-filters"]');
+assert.equal(await page.inputValue('[data-testid="live-status"]'), "");
+step("live filters: with status 5xx only the 500 of three new requests is shown; filters clear again");
 
 await page.click('nav a[href="/flame"]');
 await page.waitForSelector('[data-testid="flame"] svg g');

@@ -74,7 +74,7 @@ const lossPct = computed(() => (k.value && k.value.datagrams_expected ? k.value.
         { label: 'p95 peak', color: '#b48ead', values: ov.series.map((s) => s.mem_p95_bytes) }]" />
     </div>
     <div class="panel" data-testid="hungry"><h2>Most memory-hungry requests · <RouterLink to="/requests">all</RouterLink></h2>
-      <RequestsTable :rows="hungry" />
+      <RequestsTable :rows="hungry" compact />
     </div>
   </div>
   <div class="grid cols2" style="margin-top:14px">
