@@ -50,6 +50,7 @@ transforms:
       request: '.type == "request"'
       sql: '.type == "sql"'
       io: '.type == "io"'
+      symbols: '.type == "symbols"'
 
   explode_stacks:
     type: remap
@@ -91,6 +92,23 @@ transforms:
             "repeated": repeated,
             "callers": encode_json(array(q.callers) ?? [])
           }))
+        }
+      }
+      . = out
+
+  # Declaration site of each user function (`n` is the frame text used in stacks).
+  explode_symbols:
+    type: remap
+    inputs: [route_type.symbols]
+    source: |
+      base = { "ts": .ts, "app": .app }
+      out = []
+      for_each(array(.fns) ?? []) -> |_i, f| {
+        f = object(f) ?? {}
+        name = string(f.n) ?? ""
+        file = string(f.f) ?? ""
+        if name != "" && file != "" {
+          out = push(out, merge(base, { "name": name, "file": file, "line": int(f.l) ?? 0 }))
         }
       }
       . = out
@@ -241,6 +259,18 @@ sinks:
     endpoint: http://clickhouse:8123
     database: portal
     table: sql_queries
+    auth: { strategy: basic, user: portal, password: "${CLICKHOUSE_PASSWORD}" }
+    skip_unknown_fields: true
+    date_time_best_effort: true
+    encoding: { timestamp_format: rfc3339 }
+    batch: { max_events: 2000, timeout_secs: 1 }
+
+  clickhouse_symbols:
+    type: clickhouse
+    inputs: [explode_symbols]
+    endpoint: http://clickhouse:8123
+    database: portal
+    table: symbols
     auth: { strategy: basic, user: portal, password: "${CLICKHOUSE_PASSWORD}" }
     skip_unknown_fields: true
     date_time_best_effort: true

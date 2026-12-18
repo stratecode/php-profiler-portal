@@ -4,6 +4,7 @@ import { RouterLink } from "vue-router";
 import { filters, get, type Breakdown } from "../api";
 import { CAT_COLOR } from "../categories";
 import { fmtNs } from "../format";
+import Frame from "./Frame.vue";
 import CategoryBar from "./CategoryBar.vue";
 import CategoryDonut from "./CategoryDonut.vue";
 
@@ -33,7 +34,7 @@ const tops = computed(() => (b.value?.categories ?? []).filter((c) => c.key !== 
           <h3><b :style="{ background: CAT_COLOR[c.key] }" /> {{ c.label }}</h3>
           <table><tbody>
             <tr v-for="f in b.top[c.key]" :key="f.fn">
-              <td class="mono"><RouterLink :to="{ name: 'function', query: { name: f.fn } }">{{ f.fn }}</RouterLink></td>
+              <td class="mono"><RouterLink :to="{ name: 'function', query: { name: f.fn } }"><Frame :name="f.fn" /></RouterLink></td>
               <td class="num mono">{{ fmtNs(f.self_ns) }}</td>
             </tr>
           </tbody></table>

@@ -3,6 +3,7 @@ import { onMounted, ref, watch } from "vue";
 import { RouterLink, RouterView } from "vue-router";
 import { filters, get, RANGES } from "./api";
 import { connectLive, live } from "./live";
+import { loadSymbols } from "./frames";
 
 const apps = ref<string[]>([]);
 async function loadApps() {
@@ -13,6 +14,10 @@ async function loadApps() {
 }
 onMounted(() => { loadApps(); connectLive(); });
 watch(() => filters.tick, loadApps);
+// Declaration sites change rarely: reload when the app filter changes and when new data arrives.
+loadSymbols(filters.app);
+watch(() => filters.app, (a) => loadSymbols(a));
+watch(() => filters.tick, () => loadSymbols(filters.app, true));
 </script>
 
 <template>

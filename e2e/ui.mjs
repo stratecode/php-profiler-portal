@@ -120,6 +120,24 @@ assert.match(await page.textContent('[data-testid="req-io-paths"]'), /127\.0\.0\
 await page.screenshot({ path: "../e2e-artifacts/request-sql-io.png", fullPage: true });
 step("io: external HTTP and files tabs, per-function totals, request detail with SQL (N+1 chip) and I/O panels");
 
+// Frames: class + method + file + line, and the full text of a cut SQL statement
+const SYM = `e2e-sym${SUFFIX}`;
+await page.waitForFunction((a) => [...document.querySelectorAll('[data-testid="app-select"] option')].some((o) => o.value === a), SYM);
+await page.selectOption('[data-testid="app-select"]', SYM);
+await page.click('nav a[href="/functions"]');
+await page.waitForFunction(() => document.querySelectorAll('[data-testid="fn-table"] [data-testid="frame"]').length >= 4);
+const repoRow = page.locator('[data-testid="fn-table"] tbody tr', { hasText: "OrderRepository" }).filter({ hasText: "findWithCustomer" });
+assert.match(await repoRow.first().textContent(), /Shop\\Orders\\.*OrderRepository::findWithCustomer.*…\/shop\/src\/Orders\.php:11/s);
+assert.match(await page.locator('[data-testid="fn-table"] tbody tr', { hasText: "PDO::exec" }).first().textContent(), /internal/);
+await page.screenshot({ path: "../e2e-artifacts/functions-frames.png" });
+await page.locator('[data-testid="fn-table"] tbody tr a', { hasText: "SELECT `orders`" }).first().click();
+await page.waitForSelector('[data-testid="fn-statements"] [data-testid="sql-block"]');
+const sqlText = await page.textContent('[data-testid="fn-statements"] [data-testid="sql-text"]');
+assert.match(sqlText, /\nFROM `orders`\nINNER JOIN `customers`\n  ON .*\nWHERE .*\n  AND `orders`\.`TOTAL` > \?\nORDER BY .*\nLIMIT \?$/s);
+await page.screenshot({ path: "../e2e-artifacts/function-sql.png", fullPage: true });
+await page.click('[data-testid="sql-copy"]').catch(() => {});
+step("frames: class + method + file:line in the function list, cut SQL frame shows the full formatted statement");
+
 // Time categories and class graph, on the app that spans every category
 const CAT = `e2e-cat${SUFFIX}`;
 await page.waitForFunction((a) => [...document.querySelectorAll('[data-testid="app-select"] option')].some((o) => o.value === a), CAT);
@@ -161,9 +179,9 @@ await page.selectOption('[data-testid="app-select"]', APP);
 await page.click('nav a[href="/functions"]');
 await page.fill('[data-testid="fn-filter"]', "a");
 await page.waitForFunction(() => document.querySelectorAll('[data-testid="fn-table"] tbody tr').length >= 1);
-await page.locator('[data-testid="fn-table"] tbody tr a', { hasText: /^b$/ }).first().click().catch(async () => {
+await page.locator('[data-testid="fn-table"] tbody tr a', { hasText: /^binternal/ }).first().click().catch(async () => {
   await page.fill('[data-testid="fn-filter"]', "");
-  await page.locator('[data-testid="fn-table"] tbody tr a', { hasText: /^b$/ }).first().click();
+  await page.locator('[data-testid="fn-table"] tbody tr a', { hasText: /^binternal/ }).first().click();
 });
 await page.waitForSelector('[data-testid="fn-summary"]');
 assert.match(await page.textContent('[data-testid="fn-summary"]'), /Self 180\.0 µs · Inclusive 180\.0 µs/);

@@ -4,6 +4,7 @@ import { RouterLink, useRoute } from "vue-router";
 import { get, type SqlCaller } from "../api";
 import { fmtDateTime, fmtInt, fmtNs } from "../format";
 import StatusChip from "../components/StatusChip.vue";
+import SqlBlock from "../components/SqlBlock.vue";
 
 interface Detail {
   summary: { calls: number; total_ns: number; max_ns: number; errors: number; requests: number; repeated_requests: number; max_calls_per_request: number };
@@ -20,7 +21,7 @@ get<Detail>("/sql/detail", { sql, kind }).then((r) => (d.value = r)).catch((e) =
 
 <template>
   <h1>SQL statement <span class="chip">{{ kind }}</span></h1>
-  <pre class="mono wrap panel" data-testid="sql-text">{{ sql }}</pre>
+  <SqlBlock :sql="sql" />
   <p v-if="error" class="err">{{ error }}</p>
   <template v-if="d">
     <div class="panel" style="margin:14px 0" data-testid="sql-summary">
