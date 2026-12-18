@@ -9,7 +9,7 @@ flowchart LR
 
   subgraph Docker["docker compose"]
     V[Vector<br/>normalize · route · explode]
-    CH[(ClickHouse<br/>stack_samples · requests)]
+    CH[(ClickHouse<br/>stack_samples · requests · sql_queries · io_ops)]
     M[migrate<br/>one-shot SQL]
     API[API · Node/Fastify<br/>REST + WebSocket]
     UI[UI · Vue 3 via nginx]
@@ -63,6 +63,8 @@ All endpoints accept `range` (`5m 15m 1h 6h 24h 7d 30d`) or `from`/`to` (epoch m
 | `GET /api/overview` | KPIs (count, p50/p95/p99, max, datagram loss) and a gap-filled time series |
 | `GET /api/requests` | Paged request list (`sort=ts\|wall_ns\|mem`, `error=fatal\|oom`, `min_ms`, `method`, `status=2xx\|404…`, `route`, `limit`, `offset`) |
 | `GET /api/requests/detail?rid=` | One request: summary, flame tree, per-function self/inclusive time |
+| `GET /api/sql`, `/api/sql/detail?sql=&kind=` | Statements ranked by total/avg/max time, calls, N+1 requests (`kind`, `repeated=1`, `q`); one statement with callers and slowest requests |
+| `GET /api/io` | Targets (`kind=http\|file`) and per-function totals; targets come from the extension's top-100 paths, so they are a lower bound |
 | `GET /api/routes` | HTTP calls grouped by method + route key: requests, p50/p95/p99, 5xx/4xx, error rate, avg size (`sort=requests\|p95_ns\|errors\|error_rate\|total_ns`, `method`, `q`) |
 | `GET /api/breakdown` | Self time split into database & cache, external HTTP, file I/O, include & compile, sleep and PHP code, plus the heaviest functions of each category. Scope: whole window, `route`+`method`, or one `rid` |
 | `GET /api/breakdown/routes` | The same split for the heaviest HTTP calls (`limit`, `method`) |

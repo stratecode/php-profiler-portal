@@ -93,8 +93,28 @@ headers, and strips its own trigger parameter. The portal **stores whatever it r
 | `error.message` | `error_message` | Truncated to 512 bytes. |
 | – | `error_oom` | `1` when the message starts with `Allowed memory size of`, set by the portal. An uncaught exception is also an `E_ERROR` but not an OOM. |
 
-A kernel OOM-killer `SIGKILL` leaves no PHP error: it can only be noticed as a missing request. The same happens on PHP before 8.2 (checked on 7.4, 8.0 and 8.1): an out-of-memory fatal skips module shutdown, so the extension sends no message at all for that request. From 8.2 the OOM arrives with `error`. When the datagram
-would not fit, the extension drops `http` first and then `error`, never `mem`.
+A kernel OOM-killer `SIGKILL` leaves no PHP error: it can only be noticed as a missing request. The same happens in the **CLI before PHP 8.2** (observed on 7.4; CI shows none on 8.0 and 8.1): an out-of-memory fatal skips module shutdown, so the extension sends no message for that request. Under **PHP-FPM** the OOM is reported with `error`, also on 7.4 (tested by the extension), and from 8.2 the CLI reports it too. When the datagram
+would not fit, the extension drops `http` first, then `error`, then the `sql`/`io` totals, never `mem`.
+
+### `sql` and `io` messages and totals
+
+Two further message types per request (`rid` as above, sent before the closing `request`), plus optional totals
+on `request`:
+
+```json
+{"type":"sql","queries":[{"kind":"execute","sql":"INSERT INTO t VALUES (?, ?)","count":6,"errors":0,"total_ns":20837,"max_ns":10193,"rows":null,"repeated":true,"callers":[{"function":"{main}","line":8,"count":6}]}]}
+{"type":"io","ops":[{"function":"curl_exec","calls":4,"errors":1,"time_ns":3648162,"bytes_read":6,"bytes_written":0},{"path":"http://127.0.0.1:18091/a","calls":1,"errors":0,"time_ns":2695339,"bytes_read":2,"bytes_written":0}]}
+"sql":{"calls":9,"time_ns":224768,"messages":1}, "io":{"calls":6,"errors":1,"time_ns":3805503,"bytes_read":6,"bytes_written":5,"messages":1}
+```
+
+| Source | Stored in | Notes |
+|---|---|---|
+| `sql.queries[]` | `sql_queries` (one row per statement and kind) | PDO only; statements keep their `?` placeholders (no parameters). `rows: null` is stored as `-1`. `repeated` is the extension's N+1 flag; `callers` is kept as JSON. |
+| `io.ops[]` with `function` | `io_ops`, `entry='function'` | Totals per PHP function (`curl_exec`, `file_put_contents`…). |
+| `io.ops[]` with `path` | `io_ops`, `entry='path'`, `kind=file\|http`, `target` | The 100 slowest paths/URLs. **Same operations as the function entries: never add the two kinds together.** `target` groups http URLs by normalising numeric, UUID and hash segments (`{id}`, `{uuid}`, `{hash}`). URLs arrive without credentials, query or fragment. |
+| `request.sql`, `request.io` | `requests.sql_*`, `io_*` | Per-request totals used by lists and KPIs. |
+
+Limits: `curl_multi` and redirects are not attributed to URLs; SQL is captured only through PDO.
 
 ## Request identity and loss accounting
 
@@ -107,6 +127,5 @@ would not fit, the extension drops `http` first and then `error`, never `mem`.
 
 ## Not yet in the protocol
 
-The extension also records GC, SQL and I/O data and can write cachegrind/speedscope files. These
-are not sent over UDP yet. New message types will be added under new `type` values (see
-[ROADMAP](ROADMAP.md)); old portals ignore them.
+The extension also records GC data and can write cachegrind files; neither is sent yet. New message
+types will be added under new `type` values (see [ROADMAP](ROADMAP.md)); old portals ignore them.

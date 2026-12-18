@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { RouterLink } from "vue-router";
-import { filters, get, type FnRow, type Overview, type RequestRow, type RouteRow } from "../api";
+import { filters, get, type FnRow, type IoTarget, type Overview, type RequestRow, type RouteRow, type SqlQuery } from "../api";
 import { fmtBytes, fmtInt, fmtNs, fmtPct } from "../format";
 import KpiCard from "../components/KpiCard.vue";
 import LineChart from "../components/LineChart.vue";
@@ -9,6 +9,8 @@ import FnTable from "../components/FnTable.vue";
 import RequestsTable from "../components/RequestsTable.vue";
 import TimeBreakdown from "../components/TimeBreakdown.vue";
 import RouteBreakdown from "../components/RouteBreakdown.vue";
+import SqlTable from "../components/SqlTable.vue";
+import IoTable from "../components/IoTable.vue";
 import RoutesTable from "../components/RoutesTable.vue";
 
 const ov = ref<Overview>();
@@ -16,6 +18,8 @@ const fns = ref<FnRow[]>([]);
 const slow = ref<RequestRow[]>([]);
 const routes = ref<RouteRow[]>([]);
 const hungry = ref<RequestRow[]>([]);
+const topSql = ref<SqlQuery[]>([]);
+const topHttp = ref<IoTarget[]>([]);
 const error = ref("");
 
 async function load() {
@@ -27,6 +31,8 @@ async function load() {
       get<{ routes: RouteRow[] }>("/routes", { sort: "requests", limit: 8 }).then((r) => r.routes),
       get<{ requests: RequestRow[] }>("/requests", { sort: "mem", limit: 8 }).then((r) => r.requests),
     ]);
+    topSql.value = (await get<{ queries: SqlQuery[] }>("/sql", { sort: "total_ns", limit: 6 })).queries;
+    topHttp.value = (await get<{ targets: IoTarget[] }>("/io", { kind: "http", sort: "time_ns", limit: 6 })).targets;
     error.value = "";
   } catch (e) { error.value = (e as Error).message; }
 }
@@ -54,6 +60,9 @@ const lossPct = computed(() => (k.value && k.value.datagrams_expected ? k.value.
       :hint="`max ${fmtBytes(k.mem_max_bytes)}${k.mem_max_ratio ? ' · ' + fmtPct(k.mem_max_ratio) + ' of limit' : ''}`" />
     <KpiCard v-if="k.mem_requests" label="Out of memory" :value="fmtInt(k.ooms)" :tone="k.ooms ? 'bad' : 'good'"
       :hint="`${fmtInt(k.fatals)} fatal error${k.fatals === 1 ? '' : 's'} in ${fmtInt(k.mem_requests)} requests with memory data`" />
+    <KpiCard v-if="k.sql_calls" label="SQL queries" :value="fmtInt(k.sql_calls)" :hint="`${fmtNs(k.sql_time_ns)} in ${fmtInt(k.sql_requests)} requests`" />
+    <KpiCard v-if="k.sql_calls" label="N+1 suspects" :value="fmtInt(k.n1_requests)" :tone="k.n1_requests ? 'warn' : 'good'" hint="requests repeating the same statement" />
+    <KpiCard v-if="k.io_calls" label="File / HTTP I/O" :value="fmtInt(k.io_calls)" :tone="k.io_errors ? 'warn' : undefined" :hint="`${fmtNs(k.io_time_ns)} · ${fmtInt(k.io_errors)} failed`" />
     <KpiCard label="Datagram loss" :value="fmtPct(lossPct)" :tone="lossPct === 0 ? 'good' : lossPct < 0.02 ? 'warn' : 'bad'"
       :hint="`${fmtInt(k.datagrams_received)} of ${fmtInt(k.datagrams_expected)} received`" />
   </div>
@@ -83,6 +92,14 @@ const lossPct = computed(() => (k.value && k.value.datagrams_expected ? k.value.
   </div>
   <div class="panel" style="margin-top:14px" v-if="routes.length"><h2>Most used HTTP calls · <RouterLink to="/routes">all</RouterLink></h2>
     <RoutesTable :rows="routes" />
+  </div>
+  <div class="grid cols2" style="margin-top:14px" v-if="topSql.length || topHttp.length">
+    <div class="panel" data-testid="top-sql"><h2>Heaviest SQL · <RouterLink to="/queries">all</RouterLink></h2>
+      <SqlTable :rows="topSql" compact />
+    </div>
+    <div class="panel" data-testid="top-http"><h2>External HTTP · <RouterLink to="/io">all</RouterLink></h2>
+      <IoTable :rows="topHttp" />
+    </div>
   </div>
   <div class="grid cols2" style="margin-top:14px">
     <div class="panel"><h2>Hottest functions (self time) · <RouterLink to="/functions">all</RouterLink></h2>

@@ -7,8 +7,8 @@
 - [x] End-to-end test (datagram → Vector → ClickHouse → API/WebSocket → browser)
 - [x] Peak memory, `memory_limit` and fatal/out-of-memory per request (KPIs, per-route p95, request detail)
 - [ ] GC and per-function memory (needs extension support)
-- [ ] SQL message type: slow queries, N+1 detection, normalised statements (needs extension support)
-- [ ] I/O message type (file reads/writes per request)
+- [x] SQL message type: heaviest statements, N+1 suspects, callers, per-request panel (PDO only)
+- [x] I/O message type: external HTTP targets and files, per-function totals, bytes read/written
 - [ ] Import cachegrind / speedscope files produced by the extension (drag & drop)
 - [ ] Compare two requests / two time ranges (diff flame graph)
 - [x] Live view filtered by URL, HTTP method, status and class/method (server-side)

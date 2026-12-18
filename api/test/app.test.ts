@@ -62,6 +62,27 @@ describe("api", () => {
     expect((await app.server.inject("/api/requests?error=x")).statusCode).toBe(400);
     expect((await app.server.inject("/api/requests?sort=evil")).statusCode).toBe(400);
   });
+  it("sql and io endpoints bind input as parameters, validate enums and answer on empty data", async () => {
+    calls.length = 0;
+    const evil = "x' OR 1=1 --";
+    expect((await app.server.inject({ url: "/api/sql", query: { q: evil, kind: "exec", sort: "calls", repeated: "1" } })).json()).toEqual({ queries: [] });
+    expect(calls[0]!.params).toMatchObject({ q: evil, kind: "exec", rep: "1" });
+    expect(calls[0]!.sql).not.toContain("1=1");
+    expect(calls[0]!.sql).toContain("ORDER BY x_calls DESC");
+    expect((await app.server.inject("/api/sql?sort=evil")).statusCode).toBe(400);
+    expect((await app.server.inject("/api/sql?kind=drop")).statusCode).toBe(400);
+    expect((await app.server.inject("/api/sql/detail")).statusCode).toBe(400);
+    calls.length = 0;
+    const d = (await app.server.inject({ url: "/api/sql/detail", query: { sql: evil, kind: "execute" } })).json();
+    expect(d.summary).toMatchObject({ calls: 0, requests: 0 });
+    expect(calls[0]!.params.sql).toBe(evil);
+    expect(calls[0]!.sql).not.toContain("1=1");
+    calls.length = 0;
+    expect((await app.server.inject({ url: "/api/io", query: { kind: "http", q: evil } })).json()).toEqual({ targets: [], functions: [] });
+    expect(calls[0]!.params).toMatchObject({ kind: "http", q: evil });
+    expect((await app.server.inject("/api/io?kind=tape")).statusCode).toBe(400);
+    expect((await app.server.inject("/api/io?sort=evil")).statusCode).toBe(400);
+  });
   it("overview fills empty buckets", async () => {
     const r = (await app.server.inject("/api/overview?range=15m")).json();
     expect(r.series.length).toBeGreaterThan(10);
