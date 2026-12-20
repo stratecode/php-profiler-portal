@@ -55,6 +55,26 @@ keeps the **latest** location per `(app, n)` (`symbols` table, ReplacingMergeTre
 unknown. Internal functions, `{main}`, `compile: <file>` and `SQL …` frames have none: the UI derives the file from
 the `compile:` text and shows internal functions as such.
 
+## `timeline` (opt-in)
+
+The ordered call log of one request, so the UI can show *what ran after what* (stacks alone are aggregated and lose the order).
+Only sent when the extension runs with `php_profiler.timeline=on`.
+
+```json
+{"v":1,"type":"timeline","app":"shop-web","host":"web-1","pid":1234,"req":17,"ts_ms":1797549934263,"unit":"ns",
+ "fns":["{main}","Shop\\Orders\\boot"],"calls":[[0,559708,0,0,0],[14876,346211,1,1,40]]}
+```
+
+| Field | Meaning |
+|---|---|
+| `fns` | Name table of this message (frame text as in `stacks`); every message is self-contained. |
+| `calls[]` | `[start_ns, dur_ns, depth, fn_idx, line]`: start relative to the first call, inclusive duration, call depth, index into `fns`, call-site line. |
+| `request.timeline` | `{calls, messages, truncated}`: calls kept, messages sent and whether the extension dropped short calls, to detect loss. |
+
+Calls shorter than `timeline_min_us` are dropped and at most `timeline_max_calls` (longest first) are kept, so the log is a
+consistent tree of the expensive calls rather than every call. The portal stores one row per call (`timeline_calls`, 30 days)
+and serves them ordered by start (`GET /api/requests/timeline?rid=`).
+
 ## `request`
 
 One per request, sent after its `stacks`.

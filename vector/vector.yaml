@@ -51,6 +51,7 @@ transforms:
       sql: '.type == "sql"'
       io: '.type == "io"'
       symbols: '.type == "symbols"'
+      timeline: '.type == "timeline"'
 
   explode_stacks:
     type: remap
@@ -92,6 +93,29 @@ transforms:
             "repeated": repeated,
             "callers": encode_json(array(q.callers) ?? [])
           }))
+        }
+      }
+      . = out
+
+  # One row per call of the request's ordered call log. `fns` is the message's own name table.
+  explode_timeline:
+    type: remap
+    inputs: [route_type.timeline]
+    source: |
+      base = { "ts": .ts, "app": .app, "host": .host, "pid": .pid, "req": .req, "rid": .rid }
+      fns = array(.fns) ?? []
+      out = []
+      for_each(array(.calls) ?? []) -> |_i, c| {
+        c = array(c) ?? []
+        if length(c) == 5 {
+          idx = int(c[3]) ?? 0
+          name = string(get(fns, [idx]) ?? "") ?? ""
+          if name != "" {
+            out = push(out, merge(base, {
+              "start_ns": int(c[0]) ?? 0, "dur_ns": int(c[1]) ?? 0, "depth": int(c[2]) ?? 0,
+              "fn": name, "line": int(c[4]) ?? 0
+            }))
+          }
         }
       }
       . = out
@@ -200,6 +224,9 @@ transforms:
       }
       # `mem` is sent by every request (bytes); `error` only when the request ended in a fatal.
       # An out-of-memory fatal is recognised by PHP's own message.
+      tlt = object(.timeline) ?? {}
+      tl_trunc = 0
+      if tlt.truncated == true { tl_trunc = 1 }
       sqlt = object(.sql) ?? {}
       iot = object(.io) ?? {}
       mem = object(.mem) ?? {}
@@ -209,6 +236,9 @@ transforms:
       . = {
         "ts": .ts, "app": .app, "host": .host, "pid": .pid, "req": .req,
         "rid": .rid, "wall_ns": int(.wall_ns) ?? 0, "datagrams": int(.datagrams) ?? 0,
+        "timeline_calls": int(tlt.calls) ?? 0,
+        "timeline_messages": int(tlt.messages) ?? 0,
+        "timeline_truncated": tl_trunc,
         "sql_calls": int(sqlt.calls) ?? 0,
         "sql_time_ns": int(sqlt.time_ns) ?? 0,
         "sql_messages": int(sqlt.messages) ?? 0,
@@ -276,6 +306,18 @@ sinks:
     date_time_best_effort: true
     encoding: { timestamp_format: rfc3339 }
     batch: { max_events: 2000, timeout_secs: 1 }
+
+  clickhouse_timeline:
+    type: clickhouse
+    inputs: [explode_timeline]
+    endpoint: http://clickhouse:8123
+    database: portal
+    table: timeline_calls
+    auth: { strategy: basic, user: portal, password: "${CLICKHOUSE_PASSWORD}" }
+    skip_unknown_fields: true
+    date_time_best_effort: true
+    encoding: { timestamp_format: rfc3339 }
+    batch: { max_events: 5000, timeout_secs: 1 }
 
   clickhouse_io:
     type: clickhouse

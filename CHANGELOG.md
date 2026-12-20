@@ -15,3 +15,4 @@
 - Classes view redesigned as a focus view: one class in the middle, callers on the left and callees on the right (12 each, rest summed), click to move, back button, search and top-class chips; `/api/classes?max_nodes=` returns the whole graph for it. Replaces the whole-program graph, unreadable beyond a few dozen classes. See ADR 0006.
 - ClickHouse migrations applied by a `migrate` service (existing volumes keep their data).
 - Datagram loss accounting, synthetic traffic generator, Vector unit tests, API unit tests, end-to-end test.
+- Request timeline (migration 006, `timeline` message, `GET /api/requests/timeline`): on request detail, a flame chart where X is time and rows are call depth, plus the calls in execution order with self time, collapsible subtrees and zoom. Needs php-profiler with `php_profiler.timeline=on`; requests without it show how to enable it. See ADR 0007.

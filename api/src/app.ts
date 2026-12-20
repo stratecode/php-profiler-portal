@@ -4,7 +4,7 @@ import type { Config } from "./config.js";
 import type { Store } from "./db.js";
 import { LiveHub, parseFilter, type LiveRequest } from "./live.js";
 import { BadRange, buckets, chTime, parseRange, type TimeRange } from "./range.js";
-import { categorySql, classGraph, summarize, type CategoryRow } from "./breakdown.js";
+import { categoryOf, categorySql, classGraph, summarize, type CategoryRow } from "./breakdown.js";
 import { parseSqlFrame } from "./frames.js";
 import { buildFlame, functionDetail, functionStats, type FoldedRow } from "./flame.js";
 
@@ -18,6 +18,7 @@ const RANGE_QS = {
 } as const;
 
 const MAX_STACK_ROWS = 200_000;
+const MAX_TIMELINE_ROWS = 100_000;
 
 export interface App {
   server: FastifyInstance;
@@ -193,7 +194,8 @@ export async function buildApp(cfg: Config, store: Store): Promise<App> {
               http_status, http_bytes, http_host, http_query, http_query_keys, http_headers,
               mem_peak_bytes, mem_peak_real_bytes, mem_usage_bytes, mem_limit_bytes, mem_rss_bytes,
               error_type, error_message, error_file, error_line, error_oom,
-              sql_calls, sql_time_ns, sql_messages, io_calls, io_errors, io_time_ns, io_bytes_read, io_bytes_written, io_messages
+              sql_calls, sql_time_ns, sql_messages, io_calls, io_errors, io_time_ns, io_bytes_read, io_bytes_written, io_messages,
+              timeline_calls, timeline_messages, timeline_truncated
        FROM requests WHERE rid = {rid:String} LIMIT 1`,
       { rid },
     );
@@ -222,6 +224,31 @@ export async function buildApp(cfg: Config, store: Store): Promise<App> {
       functions: functionStats(rows).slice(0, 200),
     };
   });
+
+  // The request's calls in execution order (only when the extension ran with php_profiler.timeline=on).
+  server.get(
+    "/api/requests/timeline",
+    { schema: { querystring: { type: "object", required: ["rid"], properties: { rid: { type: "string", maxLength: 400 } } } } },
+    async (req) => {
+      const { rid } = req.query as { rid: string };
+      const rows = await store.query<{ start_ns: number; dur_ns: number; depth: number; fn: string; line: number }>(
+        `SELECT start_ns, dur_ns, depth, fn, line FROM timeline_calls WHERE rid = {rid:String}
+         ORDER BY start_ns, depth LIMIT ${MAX_TIMELINE_ROWS}`,
+        { rid },
+      );
+      const [meta] = await store.query<{ timeline_calls: number; timeline_truncated: number }>(
+        `SELECT timeline_calls, timeline_truncated FROM requests WHERE rid = {rid:String} LIMIT 1`,
+        { rid },
+      );
+      return {
+        expected: Number(meta?.timeline_calls ?? 0),
+        truncated: Number(meta?.timeline_truncated ?? 0) === 1,
+        calls: rows.map((r) => ({
+          start_ns: Number(r.start_ns), dur_ns: Number(r.dur_ns), depth: Number(r.depth), fn: r.fn, line: Number(r.line), cat: categoryOf(r.fn),
+        })),
+      };
+    },
+  );
 
   // --- where the time goes: categories and class graph ----------------------
   const SCOPE_QS = {

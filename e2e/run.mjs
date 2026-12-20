@@ -271,6 +271,35 @@ assert.match(fd.statements[0].sql, /WHERE `orders`\.`ID_ORDER` IN \(\?\) AND .* 
 assert.equal((await get(`/functions/detail?${symq}&name=${encodeURIComponent("Shop\\Orders\\boot")}`)).statements.length, 0);
 ok("frames: symbols stored (class::method -> file:line), cut SQL frame resolves to the full statement");
 
+// 4a4. Request timeline: ordered call log of one request (opt-in `timeline` message)
+const TL_APP = `e2e-tl${SUFFIX}`;
+const tlTs = Date.now();
+const tlLines = readFileSync(new URL("./fixtures/sample-timeline-request.ndjson", import.meta.url), "utf8").trim().split("\n").map((l) =>
+  JSON.stringify({ ...JSON.parse(l), app: TL_APP, ts_ms: tlTs }));
+await new Promise((res, rej) => {
+  const sock = net.connect(Number(TCP[1]), TCP[0], () => sock.end(tlLines.join("\n") + "\n", res));
+  sock.on("error", rej);
+});
+const tlq = `app=${encodeURIComponent(TL_APP)}&range=15m`;
+const tlReq = await until("timeline request", async () => (await get(`/requests?${tlq}`)).requests[0] ?? null);
+const tl = await until("timeline calls", async () => {
+  const r = await get(`/requests/timeline?rid=${encodeURIComponent(tlReq.rid)}`);
+  return r.calls.length === 19 ? r : null;
+});
+assert.equal(tl.expected, 19);
+assert.equal(tl.truncated, false);
+assert.deepEqual(tl.calls.map((c) => c.fn).slice(0, 3), ["{main}", "Shop\\Orders\\boot", "PDO::__construct"]);
+assert.ok(tl.calls.every((c, i) => i === 0 || c.start_ns >= tl.calls[i - 1].start_ns), "calls come in execution order");
+assert.equal(tl.calls[0].depth, 0);
+assert.equal(Math.max(...tl.calls.map((c) => c.depth)), 4);
+assert.ok(tl.calls.some((c) => c.fn.startsWith("SQL: SELECT") && c.cat === "db"));
+const tlDet = (await get(`/requests/detail?rid=${encodeURIComponent(tlReq.rid)}`)).request;
+assert.deepEqual([tlDet.timeline_calls, tlDet.timeline_messages, tlDet.timeline_truncated], [19, 1, 0]);
+const noTl = await get(`/requests/timeline?rid=${encodeURIComponent((await get(`/requests?app=${encodeURIComponent(SYM_APP)}&range=15m`)).requests[0].rid)}`);
+assert.deepEqual([noTl.calls.length, noTl.expected], [0, 0]);
+assert.equal((await fetch(`${API}/api/requests/timeline`)).status, 400);
+ok("timeline: extension sample over TCP -> 19 calls in execution order with depth and category, totals on the request, empty for requests without timeline, missing rid -> 400");
+
 // 4b. where the time goes: one request spanning every category, plus the class graph
 const CAT_APP = `e2e-cat${SUFFIX}`;
 const catOut = JSON.parse(execFileSync("python3", ["../tools/send-sample.py", "--cat-fixture", "--suffix", SUFFIX, "--target", UDP], { encoding: "utf8" }));

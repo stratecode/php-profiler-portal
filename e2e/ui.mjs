@@ -138,6 +138,42 @@ await page.screenshot({ path: "../e2e-artifacts/function-sql.png", fullPage: tru
 await page.click('[data-testid="sql-copy"]').catch(() => {});
 step("frames: class + method + file:line in the function list, cut SQL frame shows the full formatted statement");
 
+// Request timeline: flame chart (x = time, rows = depth) plus the calls in execution order
+const TL = `e2e-tl${SUFFIX}`;
+await page.waitForFunction((a) => [...document.querySelectorAll('[data-testid="app-select"] option')].some((o) => o.value === a), TL);
+await page.selectOption('[data-testid="app-select"]', TL);
+await page.click('nav a[href="/requests"]');
+await page.waitForFunction(() => document.querySelectorAll('[data-testid="req-table"] tbody tr a').length === 1);
+await page.locator('[data-testid="req-table"] tbody tr a').first().click();
+await page.waitForSelector('[data-testid="req-timeline"] [data-testid="tl-call"]');
+assert.equal(await page.locator('[data-testid="tl-call"]').count(), 19);
+const rowsText = await page.locator('[data-testid="tl-row"]').allTextContents();
+assert.equal(rowsText.length, 19);
+assert.match(rowsText[0], /^.?\{main\}/);
+assert.match(rowsText[1], /boot/);
+assert.match(rowsText[2], /PDO::__construct/);
+assert.ok(rowsText.findIndex((t) => /findWithCustomer/.test(t)) > rowsText.findIndex((t) => /OrderController::show/.test(t)), "list keeps execution order");
+await page.hover('[data-testid="tl-call"] >> nth=3');
+assert.match(await page.textContent('[data-testid="tl-info"]'), /\S/);
+await page.screenshot({ path: "../e2e-artifacts/request-timeline.png", fullPage: true });
+// click a call: zoom to it, then reset
+await page.locator('[data-testid="tl-row"]', { hasText: "OrderRepository::findWithCustomer" }).first().click();
+await page.waitForFunction(() => !document.querySelector('[data-testid="tl-reset"]').disabled);
+assert.ok((await page.locator('[data-testid="tl-call"]').count()) < 19, "zoom hides calls outside the window");
+await page.click('[data-testid="tl-reset"]');
+assert.equal(await page.locator('[data-testid="tl-call"]').count(), 19);
+// collapse the first subtree: its children leave the list
+await page.locator('[data-testid="tl-row"] button.tg').first().click();
+assert.ok((await page.locator('[data-testid="tl-row"]').count()) < 19, "collapsing hides descendants");
+// a request that carries no timeline explains how to enable it
+await page.click('nav a[href="/requests"]');
+await page.selectOption('[data-testid="app-select"]', SYM);
+await page.waitForFunction(() => document.querySelectorAll('[data-testid="req-table"] tbody tr a').length >= 1);
+await page.locator('[data-testid="req-table"] tbody tr a').first().click();
+await page.waitForSelector('[data-testid="timeline-empty"]');
+assert.match(await page.textContent('[data-testid="timeline-empty"]'), /php_profiler\.timeline/);
+step("timeline: flame chart with 19 calls, list in execution order, zoom + reset, collapse, empty state names the INI switch");
+
 // Time categories and class graph, on the app that spans every category
 const CAT = `e2e-cat${SUFFIX}`;
 await page.waitForFunction((a) => [...document.querySelectorAll('[data-testid="app-select"] option')].some((o) => o.value === a), CAT);

@@ -41,6 +41,14 @@ describe("api", () => {
     expect(calls[0]!.sql).not.toContain("DROP");
     expect(calls[0]!.sql).not.toContain("1=1");
   });
+  it("timeline answers on empty data and binds the request id", async () => {
+    calls.length = 0;
+    const r = (await app.server.inject({ url: "/api/requests/timeline", query: { rid: "h:1:1:0' OR 1=1 --" } })).json();
+    expect(r).toEqual({ expected: 0, truncated: false, calls: [] });
+    expect(calls[0]!.params.rid).toContain("OR 1=1");
+    expect(calls[0]!.sql).not.toContain("1=1");
+    expect((await app.server.inject("/api/requests/timeline")).statusCode).toBe(400);
+  });
   it("breakdown and classes bind scope filters as parameters and answer on empty data", async () => {
     calls.length = 0;
     const b = (await app.server.inject({ url: "/api/breakdown", query: { route: "/x' OR 1=1 --", method: "GET" } })).json();
