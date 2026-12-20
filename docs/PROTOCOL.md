@@ -36,6 +36,45 @@ Folded call stacks of one request with their **exact** self time. A request is s
 | `ts_ms` | Request end, epoch milliseconds. **Identical in every datagram of one request**, which is what ties them together. `0`/missing → the portal uses arrival time. |
 | `samples` | `[stack, self_ns]` pairs. `stack` is `a;b;c`, root first. A stack too long for a datagram is cut from the root side and starts with `...`. |
 
+## `symbols`
+
+Where user functions are declared, so the UI can show class, method, file and line for each frame.
+
+```json
+{"v":1,"type":"symbols","app":"shop-web","host":"web-1","pid":1234,"req":17,"ts_ms":1797549934263,
+ "fns":[{"n":"Shop\\Orders\\OrderRepository::findWithCustomer","f":"/var/www/shop/src/Orders.php","l":11}]}
+```
+
+| Field | Meaning |
+|---|---|
+| `fns[].n` | Frame text exactly as it appears in `stacks`. |
+| `fns[].f`, `fns[].l` | Declaration file and the line where the function starts. |
+
+The extension sends each function once per worker process and repeats everything every 1000 requests, so the portal
+keeps the **latest** location per `(app, n)` (`symbols` table, ReplacingMergeTree) and treats a missing symbol as
+unknown. Internal functions, `{main}`, `compile: <file>` and `SQL …` frames have none: the UI derives the file from
+the `compile:` text and shows internal functions as such.
+
+## `timeline` (opt-in)
+
+The ordered call log of one request, so the UI can show *what ran after what* (stacks alone are aggregated and lose the order).
+Only sent when the extension runs with `php_profiler.timeline=on`.
+
+```json
+{"v":1,"type":"timeline","app":"shop-web","host":"web-1","pid":1234,"req":17,"ts_ms":1797549934263,"unit":"ns",
+ "fns":["{main}","Shop\\Orders\\boot"],"calls":[[0,559708,0,0,0],[14876,346211,1,1,40]]}
+```
+
+| Field | Meaning |
+|---|---|
+| `fns` | Name table of this message (frame text as in `stacks`); every message is self-contained. |
+| `calls[]` | `[start_ns, dur_ns, depth, fn_idx, line]`: start relative to the first call, inclusive duration, call depth, index into `fns`, call-site line. |
+| `request.timeline` | `{calls, messages, truncated}`: calls kept, messages sent and whether the extension dropped short calls, to detect loss. |
+
+Calls shorter than `timeline_min_us` are dropped and at most `timeline_max_calls` (longest first) are kept, so the log is a
+consistent tree of the expensive calls rather than every call. The portal stores one row per call (`timeline_calls`, 30 days)
+and serves them ordered by start (`GET /api/requests/timeline?rid=`).
+
 ## `request`
 
 One per request, sent after its `stacks`.

@@ -5,6 +5,7 @@ import { fmtBytes, fmtDateTime, fmtInt, fmtNs, fmtPct } from "../format";
 import FlameGraph from "../components/FlameGraph.vue";
 import FnTable from "../components/FnTable.vue";
 import TimeBreakdown from "../components/TimeBreakdown.vue";
+import Timeline from "../components/Timeline.vue";
 import ScopedClassGraph from "../components/ScopedClassGraph.vue";
 import StatusChip from "../components/StatusChip.vue";
 import { RouterLink } from "vue-router";
@@ -89,6 +90,7 @@ get<Detail>("/requests/detail", { rid: props.rid }, false).then((r) => (d.value 
         <tr v-for="o in paths(d)" :key="o.path"><td class="mono wrap">{{ o.path }}</td><td class="num">{{ o.calls }}</td><td class="num">{{ fmtNs(o.time_ns) }}</td><td class="num" :class="{ err: o.errors > 0 }">{{ o.errors }}</td><td class="num">{{ fmtBytes(o.bytes_read) }}</td><td class="num">{{ fmtBytes(o.bytes_written) }}</td></tr>
       </tbody></table>
     </div>
+    <div class="panel" style="margin-bottom:14px" data-testid="req-timeline"><h2>Timeline</h2><Timeline :rid="rid" /></div>
     <div class="panel" style="margin-bottom:14px" data-testid="req-breakdown"><h2>Where the time went</h2>
       <TimeBreakdown :scope="{ rid }" />
     </div>

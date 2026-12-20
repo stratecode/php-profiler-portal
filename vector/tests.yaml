@@ -233,3 +233,50 @@ tests:
               if .req == 1 { assert_eq!([.sql_calls, .sql_time_ns, .sql_messages, .io_calls, .io_errors, .io_time_ns, .io_bytes_read, .io_bytes_written, .io_messages], [9, 224768, 1, 6, 1, 3805503, 6, 5, 1]) }
               if .req == 2 { assert_eq!([.sql_calls, .io_calls, .io_bytes_read], [0, 0, 0]) }
               true
+
+  - name: symbols become one row per function with file and line
+    inputs:
+      - insert_at: normalize
+        type: vrl
+        source: |
+          . = parse_json!(s'{"v":1,"type":"symbols","app":"shop","host":"w","pid":1,"req":1,"ts_ms":5,"fns":[{"n":"App\\Repo::find","f":"/var/www/Repo.php","l":7},{"n":"","f":"x","l":1}]}')
+    outputs:
+      - extract_from: explode_symbols
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.name, "App\\Repo::find")
+              assert_eq!(.file, "/var/www/Repo.php")
+              assert_eq!(.line, 7)
+              assert_eq!(.app, "shop")
+
+  - name: timeline calls become rows with their function name from the message table
+    inputs:
+      - insert_at: normalize
+        type: vrl
+        source: |
+          . = parse_json!(s'{"v":1,"type":"timeline","app":"shop","host":"w","pid":1,"req":2,"ts_ms":5,"unit":"ns","fns":["{main}","App\\Repo::find"],"calls":[[0,900,0,0,0],[100,400,1,1,12],[1,2,3,9,4]]}')
+    outputs:
+      - extract_from: explode_timeline
+        conditions:
+          - type: vrl
+            source: |
+              assert!(includes(["{main}", "App\\Repo::find"], .fn))
+              assert!(.dur_ns == 900 || .dur_ns == 400)
+              assert_eq!(.app, "shop")
+              assert!(is_string(.rid))
+
+  - name: request keeps the timeline totals
+    inputs:
+      - insert_at: normalize
+        type: vrl
+        source: |
+          . = parse_json!(s'{"v":1,"type":"request","app":"shop","host":"w","pid":1,"req":2,"ts_ms":5,"wall_ns":9,"datagrams":1,"timeline":{"calls":3,"messages":1,"truncated":true}}')
+    outputs:
+      - extract_from: shape_requests
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.timeline_calls, 3)
+              assert_eq!(.timeline_messages, 1)
+              assert_eq!(.timeline_truncated, 1)

@@ -13,6 +13,7 @@ export interface HttpMeta extends RequestRow {
   http_query_keys: string[]; http_headers: Record<string, string>;
   mem_peak_real_bytes: number; mem_limit_bytes: number; mem_peak_bytes: number; mem_usage_bytes: number; mem_rss_bytes: number;
   error_message: string; error_file: string; error_line: number;
+  timeline_calls?: number; timeline_messages?: number; timeline_truncated?: number;
   sql_messages: number; io_errors: number; io_bytes_read: number; io_bytes_written: number; io_messages: number;
 }
 export interface RouteRow {

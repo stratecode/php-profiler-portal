@@ -3,6 +3,7 @@ import { computed, ref, watch } from "vue";
 import { RouterLink } from "vue-router";
 import type { FlameNode } from "../api";
 import { fmtNs, fmtPct, hueFor } from "../format";
+import Frame from "./Frame.vue";
 
 const props = defineProps<{ root: FlameNode }>();
 
@@ -61,7 +62,7 @@ function zoom(b: Box) { path.value = [...path.value, ...b.path]; }
     </svg>
     <div class="info mono" data-testid="flame-info">
       <template v-if="hovered">
-        <strong>{{ hovered.node.name }}</strong> — inclusive {{ fmtNs(hovered.node.value) }} ({{ fmtPct(hovered.node.value / total) }}),
+        <Frame :name="hovered.node.name" /> — inclusive {{ fmtNs(hovered.node.value) }} ({{ fmtPct(hovered.node.value / total) }}),
         self {{ fmtNs(hovered.node.self) }}
         <RouterLink v-if="hovered.node !== root" :to="{ name: 'function', query: { name: hovered.node.name } }">function details →</RouterLink>
       </template>

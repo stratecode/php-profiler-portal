@@ -11,6 +11,8 @@
 - [x] I/O message type: external HTTP targets and files, per-function totals, bytes read/written
 - [ ] Import cachegrind / speedscope files produced by the extension (drag & drop)
 - [ ] Compare two requests / two time ranges (diff flame graph)
+- [x] Frames as class + method + file + line (`symbols` message) and full, copyable SQL for cut SQL frames
+- [x] Per-request timeline: flame chart (x = time, rows = depth) and calls in execution order (opt-in `timeline` message)
 - [x] Live view filtered by URL, HTTP method, status and class/method (server-side)
 - [ ] Optional auth and non-loopback binding for shared dev servers
 - [ ] Alerting-style views on HTTP patterns (error bursts, new routes, latency regressions between two periods)

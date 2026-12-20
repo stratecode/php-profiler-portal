@@ -4,7 +4,8 @@ import type { Config } from "./config.js";
 import type { Store } from "./db.js";
 import { LiveHub, parseFilter, type LiveRequest } from "./live.js";
 import { BadRange, buckets, chTime, parseRange, type TimeRange } from "./range.js";
-import { categorySql, classGraph, summarize, type CategoryRow } from "./breakdown.js";
+import { categoryOf, categorySql, classGraph, summarize, type CategoryRow } from "./breakdown.js";
+import { parseSqlFrame } from "./frames.js";
 import { buildFlame, functionDetail, functionStats, type FoldedRow } from "./flame.js";
 
 type Q = Record<string, string | undefined>;
@@ -17,6 +18,7 @@ const RANGE_QS = {
 } as const;
 
 const MAX_STACK_ROWS = 200_000;
+const MAX_TIMELINE_ROWS = 100_000;
 
 export interface App {
   server: FastifyInstance;
@@ -192,7 +194,8 @@ export async function buildApp(cfg: Config, store: Store): Promise<App> {
               http_status, http_bytes, http_host, http_query, http_query_keys, http_headers,
               mem_peak_bytes, mem_peak_real_bytes, mem_usage_bytes, mem_limit_bytes, mem_rss_bytes,
               error_type, error_message, error_file, error_line, error_oom,
-              sql_calls, sql_time_ns, sql_messages, io_calls, io_errors, io_time_ns, io_bytes_read, io_bytes_written, io_messages
+              sql_calls, sql_time_ns, sql_messages, io_calls, io_errors, io_time_ns, io_bytes_read, io_bytes_written, io_messages,
+              timeline_calls, timeline_messages, timeline_truncated
        FROM requests WHERE rid = {rid:String} LIMIT 1`,
       { rid },
     );
@@ -221,6 +224,31 @@ export async function buildApp(cfg: Config, store: Store): Promise<App> {
       functions: functionStats(rows).slice(0, 200),
     };
   });
+
+  // The request's calls in execution order (only when the extension ran with php_profiler.timeline=on).
+  server.get(
+    "/api/requests/timeline",
+    { schema: { querystring: { type: "object", required: ["rid"], properties: { rid: { type: "string", maxLength: 400 } } } } },
+    async (req) => {
+      const { rid } = req.query as { rid: string };
+      const rows = await store.query<{ start_ns: number; dur_ns: number; depth: number; fn: string; line: number }>(
+        `SELECT start_ns, dur_ns, depth, fn, line FROM timeline_calls WHERE rid = {rid:String}
+         ORDER BY start_ns, depth LIMIT ${MAX_TIMELINE_ROWS}`,
+        { rid },
+      );
+      const [meta] = await store.query<{ timeline_calls: number; timeline_truncated: number }>(
+        `SELECT timeline_calls, timeline_truncated FROM requests WHERE rid = {rid:String} LIMIT 1`,
+        { rid },
+      );
+      return {
+        expected: Number(meta?.timeline_calls ?? 0),
+        truncated: Number(meta?.timeline_truncated ?? 0) === 1,
+        calls: rows.map((r) => ({
+          start_ns: Number(r.start_ns), dur_ns: Number(r.dur_ns), depth: Number(r.depth), fn: r.fn, line: Number(r.line), cat: categoryOf(r.fn),
+        })),
+      };
+    },
+  );
 
   // --- where the time goes: categories and class graph ----------------------
   const SCOPE_QS = {
@@ -292,13 +320,13 @@ export async function buildApp(cfg: Config, store: Store): Promise<App> {
     },
   );
 
-  server.get("/api/classes", { schema: { querystring: { type: "object", properties: SCOPE_QS } } }, async (req) => {
+  server.get("/api/classes", { schema: { querystring: { type: "object", properties: { ...SCOPE_QS, max_nodes: { type: "integer", minimum: 1, maximum: 2000, default: 30 } } } } }, async (req) => {
     const { params, cond } = scope(req.query as Q);
     const rows = await store.query<{ stack: string; ns: number }>(
       `SELECT stack, sum(self_ns) AS ns FROM stack_samples WHERE ${cond} GROUP BY stack ORDER BY ns DESC LIMIT ${MAX_STACK_ROWS}`,
       params,
     );
-    return classGraph(rows);
+    return classGraph(rows, (req.query as { max_nodes?: number }).max_nodes ?? 30);
   });
 
   // --- SQL queries and I/O (from the extension's `sql` and `io` messages) -----
@@ -617,10 +645,37 @@ export async function buildApp(cfg: Config, store: Store): Promise<App> {
          WHERE ${WHERE} AND has(splitByChar(';', stack), {fn:String}) GROUP BY rid ORDER BY x_ns DESC LIMIT 10`,
         { ...p, fn: q.name },
       );
+      // A SQL frame's name is cut; the full statements live in sql_queries (the extension sends up to 1024 bytes).
+      const sf = parseSqlFrame(q.name);
+      const statements = sf
+        ? await store.query<{ x_kind: string; x_sql: string; x_calls: number; x_total: number; x_max: number }>(
+            `SELECT kind AS x_kind, sql AS x_sql, sum(calls) AS x_calls, sum(total_ns) AS x_total, max(max_ns) AS x_max
+             FROM sql_queries
+             WHERE ${WHERE} AND (kind = 'prepare') = {prep:UInt8} AND startsWith(sql, {prefix:String})
+             GROUP BY x_kind, x_sql ORDER BY x_total DESC LIMIT 10`,
+            { ...p, prep: sf.prepare ? 1 : 0, prefix: sf.prefix },
+          )
+        : [];
       return {
         ...functionDetail(rows, q.name),
         slowest_requests: slow.map((r) => ({ rid: r.rid, app: r.x_app, ts: r.x_ts, ns: r.x_ns })),
+        statements: statements.map((r) => ({ kind: r.x_kind, sql: r.x_sql, calls: r.x_calls, total_ns: r.x_total, max_ns: r.x_max })),
       };
+    },
+  );
+
+  // Where user functions are declared (from the extension's `symbols` messages), latest report wins.
+  server.get(
+    "/api/symbols",
+    { schema: { querystring: { type: "object", properties: { app: { type: "string", maxLength: 200 } } } } },
+    async (req) => {
+      const q = req.query as Q;
+      const rows = await store.query<{ x_name: string; x_file: string; x_line: number }>(
+        `SELECT name AS x_name, argMax(file, ts) AS x_file, argMax(line, ts) AS x_line FROM symbols
+         WHERE ({app:String} = '' OR app = {app:String}) GROUP BY x_name LIMIT 100000`,
+        { app: q.app ?? "" },
+      );
+      return { symbols: rows.map((r) => [r.x_name, r.x_file, Number(r.x_line)]) };
     },
   );
 
